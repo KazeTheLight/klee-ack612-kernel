@@ -1,0 +1,17 @@
+{
+  "schema": 1,
+  "scope": "ack612-common-single-boot",
+  "approval": "user-approved-github-actions-2026-12-12",
+  "internal_dtb_exception": {
+    "path": "drivers/of/empty_root.dtb",
+    "purpose": "compile-and-link-unmodified-empty-fallback-tree-into-kernel",
+    "export_separately": false,
+    "replace_device_dtb": false
+  },
+  "device_dtb_dtbo": "preserve-no-modification-generation-repack-sign-or-flash",
+  "vbmeta_partitions": "preserve-no-modification-generation-repack-sign-or-flash",
+  "embedded_boot_avb": "regenerate-with-public-aosp-testkey-only",
+  "distribution": false,
+  "image_packaging": "single-boot-img-only",
+  "device_operations": "none"
+}
