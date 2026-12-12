@@ -155,12 +155,14 @@ class PatchTests(unittest.TestCase):
         self.assertIn("def _ack612_dedupe_lists():", result)
         self.assertIn("_lst.clear()", result)
         self.assertIn("_lst.extend(_seen)", result)
-        self.assertIn("while _item in _lst:", result)
-        self.assertIn("_lst.remove(_item)", result)
+        # Starlark has no `while` (run 48998742632): remove-all must be a
+        # for loop over a snapshot. Python exec alone cannot catch this.
+        self.assertNotIn("while ", result)
+        self.assertIn("for _candidate in list(_lst):", result)
+        self.assertIn("_lst.remove(_candidate)", result)
         # Deferred device paths leave every device list and every platform
         # dict, so get_real_modules_list cannot re-add them.
-        self.assertIn("while _path in _lst:", result)
-        self.assertIn("_lst.remove(_path)", result)
+        self.assertIn("if _candidate == _path:", result)
         self.assertIn("if _path in _dct:", result)
         self.assertIn("_dct.pop(_path)", result)
         self.assertIn("if _item in _common:", result)

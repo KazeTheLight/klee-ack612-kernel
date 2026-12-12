@@ -307,14 +307,19 @@ def patch_mgk_64_bzl(text):
     block.append("")
     block.append("def _ack612_defer_scheduler():")
     block.append("    _ack612_dedupe_lists()")
+    # Remove-all via a for loop over a snapshot: Starlark has no `while`
+    # (CI run 48998742632 rejected it at parse time; Python exec of the
+    # same block cannot catch that, hence the no-while regression test).
     block.append("    for _lst in [" + ", ".join(MGK64_KLEAF_LISTS) + "]:")
     block.append("        for _item in _ack612_deferred_kleaf:")
-    block.append("            while _item in _lst:")
-    block.append("                _lst.remove(_item)")
+    block.append("            for _candidate in list(_lst):")
+    block.append("                if _candidate == _item:")
+    block.append("                    _lst.remove(_candidate)")
     block.append("    for _lst in [" + ", ".join(MGK64_DEVICE_LISTS) + "]:")
     block.append("        for _path in _ack612_deferred_device:")
-    block.append("            while _path in _lst:")
-    block.append("                _lst.remove(_path)")
+    block.append("            for _candidate in list(_lst):")
+    block.append("                if _candidate == _path:")
+    block.append("                    _lst.remove(_candidate)")
     block.append("    for _dct in [" + ", ".join(MGK64_PLATFORM_DICTS) + "]:")
     block.append("        for _path in _ack612_deferred_device:")
     block.append("            if _path in _dct:")
