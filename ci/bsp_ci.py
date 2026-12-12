@@ -409,6 +409,36 @@ def mgk_local_repo_files(vendor_root):
     }
 
 
+def patch_kconfig_ext(text):
+    # Donor mm/Kconfig is a full 6.6-era copy of common mm/Kconfig, not an
+    # addition: sourcing it in Kconfig.ext redefines every common symbol
+    # and its choice values fail to parse (CI run 49001542614). The klee
+    # defconfig sets none of the donor-only mm symbols. Same remedy as
+    # the x6871 6.12 port, whose Kconfig.ext omits this line entirely.
+    line = 'source "$(KCONFIG_EXT_PREFIX)mm/Kconfig"\n'
+    if text.count(line) != 1:
+        raise ValueError("Kconfig.ext mm source anchor not found exactly once")
+    return text.replace(line, (
+        "# ack612: donor mm/Kconfig is a full 6.6-era copy of common\n"
+        "# mm/Kconfig; sourcing it duplicates all symbols. Intentionally\n"
+        "# omitted (klee defconfig uses none of its donor-only symbols).\n"))
+
+
+def patch_touchscreen_kconfig(text):
+    # Synaptics DSX Kconfigs define choice values that error when the
+    # files end up parsed twice in the ACK layout (run 49001542614);
+    # klee defconfig explicitly leaves both DSX cores unset.
+    result = text
+    for name in ("synaptics_dsx_96789", "synaptics_dsx_96851"):
+        line = f'source "$(KCONFIG_EXT_PREFIX)drivers/input/touchscreen/{name}/Kconfig"\n'
+        if result.count(line) != 1:
+            raise ValueError(f"touchscreen Kconfig {name} source anchor not found exactly once")
+        result = result.replace(line, (
+            f"# ack612: {name} omitted (DSX core unset in klee defconfig;\n"
+            "# its choice values fail to parse when double-sourced).\n"))
+    return result
+
+
 def patch_build_config(text):
     old = 'MAKE_GOALS="$MAKE_GOALS\nmodules\ndtbs\n"'
     if text.count(old) != 1:
@@ -589,6 +619,9 @@ def patch(root, evidence):
     transform("kernel_device_modules-6.6/BUILD.bazel", patch_device_build_bazel)
     transform("kernel_device_modules-6.6/kernel/kleaf/mgk_64.bzl", patch_mgk_64_bzl)
     transform("kernel_device_modules-6.6/build.config.mtk_kernel_device_modules", patch_build_config)
+    transform("kernel_device_modules-6.6/Kconfig.ext", patch_kconfig_ext)
+    transform("kernel_device_modules-6.6/drivers/input/touchscreen/Kconfig",
+              patch_touchscreen_kconfig)
 
     ack_headers = device / "kernel/kleaf/ack_headers.bzl"
     ack_headers.write_bytes(ACK_HEADERS_PATH.read_bytes())

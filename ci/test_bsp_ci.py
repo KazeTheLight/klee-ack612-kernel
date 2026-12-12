@@ -234,6 +234,26 @@ class PatchTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "Deferred kleaf label not present"):
             ci.patch_mgk_64_bzl(broken)
 
+    def test_kconfig_ext_mm_source_removed(self):
+        fixture = 'source "$(KCONFIG_EXT_PREFIX)mm/Kconfig"\nconfig FOO\n'
+        result = ci.patch_kconfig_ext(fixture)
+        self.assertNotIn('source "$(KCONFIG_EXT_PREFIX)mm/Kconfig"', result)
+        self.assertIn("config FOO", result)
+        with self.assertRaisesRegex(ValueError, "anchor not found"):
+            ci.patch_kconfig_ext("config FOO\n")
+
+    def test_touchscreen_kconfig_synaptics_sources_removed(self):
+        fixture = (
+            'source "$(KCONFIG_EXT_PREFIX)drivers/input/touchscreen/synaptics_dsx_96789/Kconfig"\n'
+            'source "$(KCONFIG_EXT_PREFIX)drivers/input/touchscreen/synaptics_dsx_96851/Kconfig"\n'
+            'source "$(KCONFIG_EXT_PREFIX)drivers/input/touchscreen/other/Kconfig"\n')
+        result = ci.patch_touchscreen_kconfig(fixture)
+        self.assertNotIn("synaptics_dsx_96789/Kconfig\"", result)
+        self.assertNotIn("synaptics_dsx_96851/Kconfig\"", result)
+        self.assertIn("other/Kconfig", result)
+        with self.assertRaisesRegex(ValueError, "anchor not found"):
+            ci.patch_touchscreen_kconfig("config FOO\n")
+
     def test_build_config_dtbs_removed(self):
         result = ci.patch_build_config(BUILD_CONFIG_FIXTURE)
         self.assertNotIn("\ndtbs\n", result)
