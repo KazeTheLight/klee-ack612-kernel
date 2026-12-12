@@ -170,10 +170,23 @@ REMOVE_VOID_SOURCE_PATCHES = {
         "\t}\n"
         "}\n",
     ),
+    "emicen": (
+        "static int emicen_remove(struct platform_device *pdev)\n"
+        "{\n"
+        "\tglobal_emi_cen = NULL;\n"
+        "\n"
+        "\treturn 0;\n"
+        "}\n",
+        "static void emicen_remove(struct platform_device *pdev)\n"
+        "{\n"
+        "\tglobal_emi_cen = NULL;\n"
+        "}\n",
+    ),
 }
 REMOVE_VOID_SOURCE_PATHS = {
     "drivers/memory/mediatek/dramc.c": "dramc",
     "drivers/iio/adc/mt6375-auxadc.c": "mt6375_auxadc",
+    "drivers/memory/mediatek/emi-cen.c": "emicen",
 }
 # Bump when the checkpoint layout (.repo/projects + .repo/project-objects),
 # the key derivation, or the bootstrap/sync flags change. The flag set is
