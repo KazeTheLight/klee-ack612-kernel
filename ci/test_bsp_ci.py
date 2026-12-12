@@ -121,6 +121,12 @@ class PatchTests(unittest.TestCase):
         self.assertTrue(any(a.startswith("--repo_env=SUPPORT_PLATFORM=mt6899") for a in args))
         self.assertIn("--//build/bazel_mgk_rules:kernel_version=6.6", args)
         self.assertNotIn("dtbs", " ".join(args))
+        # Startup options must precede the build command (Bazel rejects
+        # --output_user_root after 'build', caught by CI run 48987935447).
+        self.assertLess(args.index("--host_jvm_args=-Xmx3g"), args.index("build"))
+        out_root_idx = [i for i, a in enumerate(args) if a.startswith("--output_user_root=")]
+        self.assertEqual(len(out_root_idx), 1)
+        self.assertLess(out_root_idx[0], args.index("build"))
 
 
 class PolicyTests(unittest.TestCase):

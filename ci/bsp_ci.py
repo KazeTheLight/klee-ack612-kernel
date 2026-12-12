@@ -503,9 +503,9 @@ def preflight(root, evidence):
 
 def bazel_build_args(root):
     return [
-        "tools/bazel", "--host_jvm_args=-Xmx3g", "build",
+        "tools/bazel", f"--output_user_root={root / 'out_bazel'}",
+        "--host_jvm_args=-Xmx3g", "build",
         "--config=stamp",
-        f"--output_user_root={root / 'out_bazel'}",
         f"--repo_manifest={root / 'kernel_device_modules-6.6/fake_manifest.xml'}",
         "--experimental_writable_outputs",
         "--allow_ddk_unsafe_headers=1",
