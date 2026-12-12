@@ -343,6 +343,70 @@ def patch_mgk_64_bzl(text):
     return text + "\n".join(block)
 
 
+def mgk_local_repo_files(vendor_root):
+    """Bzlmod equivalents of the donor WORKSPACE's generated repos.
+
+    kleaf/bazel.WORKSPACE (MGK pin) defines @mgk_internal via
+    new_local_repository(path="vendor/mediatek", BUILD.internal) and
+    @mgk_ko via new_local_repository(path="vendor/mediatek/kernel_modules",
+    BUILD.ko); WORKSPACE repos do not exist under Bzlmod, so patch()
+    materializes local repos instead. The bool_flag defaults are the
+    donor globs evaluated against the synced vendor tree: mgk_internal
+    is true iff internal/*_enable markers exist (none on the klee pin,
+    i.e. a customer build), msync2_lic is true iff msync2_frd_cus/ is
+    non-empty. Main-repo labels use the canonical @@// form.
+    """
+    internal_default = any((vendor_root / "internal").glob("*_enable")) \
+        if (vendor_root / "internal").is_dir() else False
+    vendor_modules = vendor_root / "kernel_modules"
+    if not internal_default and (vendor_modules / "internal").is_dir():
+        internal_default = any((vendor_modules / "internal").glob("*_enable"))
+    msync_dir = vendor_modules / "msync2_frd_cus"
+    msync_default = msync_dir.is_dir() and any(msync_dir.iterdir())
+    skylib = 'bazel_dep(name = "bazel_skylib", version = "1.7.1")\n'
+
+    def module(name):
+        return f'module(name = "{name}", version = "0.0.0")\n{skylib}'
+
+    ko_lines = [
+        'load("@bazel_skylib//rules:common_settings.bzl", "bool_flag")',
+        'load("@bazel_skylib//lib:selects.bzl", "selects")',
+        "",
+        "bool_flag(",
+        '    name = "msync2_lic",',
+        f"    build_setting_default = {str(msync_default).lower()},",
+        '    visibility = ["//visibility:public"],',
+        ")",
+        'config_setting(name = "msync2_lic_set", flag_values = {":msync2_lic": "true"})',
+        "",
+    ]
+    for version in ("6.1", "6.6", "mainline"):
+        ko_lines += [
+            "selects.config_setting_group(",
+            f'    name = "msync2_lic_{version}_set",',
+            f'    match_all = [":msync2_lic_set", "@@//build/bazel_mgk_rules:kernel_version_{version}"],',
+            ")",
+            "",
+        ]
+    return {
+        "mgk_internal": {
+            "MODULE.bazel": module("mgk_internal"),
+            "BUILD.bazel": (
+                'load("@bazel_skylib//rules:common_settings.bzl", "bool_flag")\n\n'
+                "bool_flag(\n"
+                '    name = "mgk_internal",\n'
+                f"    build_setting_default = {str(internal_default).lower()},\n"
+                '    visibility = ["//visibility:public"],\n'
+                ")\n"
+            ),
+        },
+        "mgk_ko": {
+            "MODULE.bazel": module("mgk_ko"),
+            "BUILD.bazel": "\n".join(ko_lines),
+        },
+    }
+
+
 def patch_build_config(text):
     old = 'MAKE_GOALS="$MAKE_GOALS\nmodules\ndtbs\n"'
     if text.count(old) != 1:
@@ -544,14 +608,32 @@ def patch(root, evidence):
     (mgk_info / "dict.bzl").write_text('DEFCONFIG_OVERLAYS = "klee.config"\n', encoding="utf-8")
     (mgk_info / "kernel_version.bzl").write_text('kernel_version = "6.6"\n', encoding="utf-8")
 
+    # Local @mgk_internal / @mgk_ko repositories (donor WORKSPACE defined
+    # both as new_local_repository over the vendor tree; see
+    # mgk_local_repo_files). Defaults are computed from the synced tree.
+    report["local_repos"] = {}
+    for repo_name, repo_files in mgk_local_repo_files(root / "vendor" / "mediatek").items():
+        repo_dir = root / repo_name
+        repo_dir.mkdir(exist_ok=True)
+        report["local_repos"][repo_name] = {}
+        for filename, text in repo_files.items():
+            target = repo_dir / filename
+            target.write_text(text, encoding="utf-8")
+            report["local_repos"][repo_name][filename] = sha256(target)
+
     module_bazel = root / "MODULE.bazel"
     content = module_bazel.read_bytes() if module_bazel.is_symlink() or module_bazel.exists() else b""
-    if b"mgk_info" not in content:
+    additions = b""
+    for repo_name in ("mgk_info", "mgk_internal", "mgk_ko"):
+        if f'module_name = "{repo_name}"'.encode() not in content:
+            additions += (
+                f'\nbazel_dep(name = "{repo_name}", version = "0.0.0")\n'
+                f'local_path_override(module_name = "{repo_name}", path = "{repo_name}")\n'
+            ).encode("utf-8")
+    if additions:
         if module_bazel.is_symlink() or module_bazel.exists():
             module_bazel.unlink()
-        module_bazel.write_bytes(content + (
-            b'\nbazel_dep(name = "mgk_info", version = "0.0.0")\n'
-            b'local_path_override(module_name = "mgk_info", path = "mgk_info")\n'))
+        module_bazel.write_bytes(content + additions)
 
     # MGK resolves vendor modules through ../vendor/mediatek relative to the
     # workspace; link it inside the isolated runner temp area only.
@@ -571,7 +653,7 @@ def patch(root, evidence):
     report["layout"] = "ACK 6.12.97 at kernel-6.6 path; donor-era MGK pin 4ee34fc0; kernel_version flag 6.6"
     write_json(evidence / "patch-report.json", report)
     print("Workspace patch applied: symbol_list=None, dtb_files=[], ack_headers, mgk_info, "
-          "scheduler deferrals, dtbs goal removed")
+          "mgk_internal/mgk_ko local repos, scheduler deferrals, dtbs goal removed")
 
 
 def verify_sources(root, evidence, name):

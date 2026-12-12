@@ -297,6 +297,29 @@ class ModeAndCacheTests(unittest.TestCase):
             ci.main()
         self.assertEqual(output.getvalue().strip(), ci.cache_key())
 
+    def test_mgk_local_repo_files_defaults_and_labels(self):
+        # Donor WORKSPACE globs evaluated against the synced vendor tree:
+        # no internal/*_enable marker -> customer (false); non-empty
+        # msync2_frd_cus/ -> msync2_lic true. Main-repo labels canonical.
+        with tempfile.TemporaryDirectory() as directory:
+            vendor = Path(directory)
+            msync = vendor / "kernel_modules" / "msync2_frd_cus"
+            msync.mkdir(parents=True)
+            (msync / "BUILD.bazel").write_text("")
+            files = ci.mgk_local_repo_files(vendor)
+            self.assertIn("build_setting_default = false", files["mgk_internal"]["BUILD.bazel"])
+            self.assertIn("build_setting_default = true", files["mgk_ko"]["BUILD.bazel"])
+            self.assertIn("@@//build/bazel_mgk_rules:kernel_version_6.6",
+                          files["mgk_ko"]["BUILD.bazel"])
+            self.assertNotIn('"@//build/bazel_mgk_rules', files["mgk_ko"]["BUILD.bazel"])
+            self.assertIn('module(name = "mgk_internal"', files["mgk_internal"]["MODULE.bazel"])
+            self.assertIn('module(name = "mgk_ko"', files["mgk_ko"]["MODULE.bazel"])
+            internal = vendor / "internal"
+            internal.mkdir()
+            (internal / "klee_enable").write_text("")
+            files = ci.mgk_local_repo_files(vendor)
+            self.assertIn("build_setting_default = true", files["mgk_internal"]["BUILD.bazel"])
+
     def test_graph_diagnostics_and_result_are_mode_aware(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory) / "ws"
