@@ -125,6 +125,56 @@ ACK612_EXTRA_MODULE_OUTS = [
 # common_modules, which we deliberately leave untouched, so this needs its
 # own explicit removal.
 ACK612_DUPLICATE_DEVICE_OUT = "drivers/soc/mediatek/mtk-socinfo.ko"
+# ACK 6.12 platform_driver.remove returns void; donor sources from 6.6
+# still return int. Both functions are only used as .remove callbacks
+# (verified against the pinned donor files), so dropping `return 0;` is
+# safe. Caught by CI run 49029026291 (20m34s into the build).
+REMOVE_VOID_SOURCE_PATCHES = {
+    "dramc": (
+        "static int dramc_remove(struct platform_device *pdev)\n"
+        "{\n"
+        "\tdramc_pdev = NULL;\n"
+        "\n"
+        "\treturn 0;\n"
+        "}\n",
+        "static void dramc_remove(struct platform_device *pdev)\n"
+        "{\n"
+        "\tdramc_pdev = NULL;\n"
+        "}\n",
+    ),
+    "mt6375_auxadc": (
+        "static int mt6375_auxadc_remove(struct platform_device *pdev)\n"
+        "{\n"
+        "\tstruct mt6375_priv *priv = platform_get_drvdata(pdev);\n"
+        "\n"
+        "\tif (priv) {\n"
+        "\t\tif (priv->gauge_psy)\n"
+        "\t\t\tpower_supply_put(priv->gauge_psy);\n"
+        "\n"
+        "\t\tif (!priv->is_imix_r_unused && priv->battery_psy)\n"
+        "\t\t\tpower_supply_put(priv->battery_psy);\n"
+        "\t}\n"
+        "\n"
+        "\treturn 0;\n"
+        "}\n",
+        "static void mt6375_auxadc_remove(struct platform_device *pdev)\n"
+        "{\n"
+        "\tstruct mt6375_priv *priv = platform_get_drvdata(pdev);\n"
+        "\n"
+        "\tif (priv) {\n"
+        "\t\tif (priv->gauge_psy)\n"
+        "\t\t\tpower_supply_put(priv->gauge_psy);\n"
+        "\n"
+        "\t\tif (!priv->is_imix_r_unused && priv->battery_psy)\n"
+        "\t\t\tpower_supply_put(priv->battery_psy);\n"
+        "\t}\n"
+        "}\n",
+    ),
+}
+REMOVE_VOID_SOURCE_PATHS = {
+    "drivers/memory/mediatek/dramc.c": "dramc",
+    "drivers/iio/adc/mt6375-auxadc.c": "mt6375_auxadc",
+}
 # Bump when the checkpoint layout (.repo/projects + .repo/project-objects),
 # the key derivation, or the bootstrap/sync flags change. The flag set is
 # NOT covered by the manifest hash in the key, so this version is the only
@@ -393,6 +443,13 @@ def patch_mgk_64_bzl(text):
     block.append("_ack612_defer_scheduler()")
     block.append("")
     return text + "\n".join(block)
+
+
+def patch_remove_callback_void(text, key):
+    old, new = REMOVE_VOID_SOURCE_PATCHES[key]
+    if text.count(old) != 1:
+        raise ValueError(f"remove callback anchor not found exactly once: {key}")
+    return text.replace(old, new)
 
 
 def mgk_local_repo_files(vendor_root):
@@ -674,6 +731,9 @@ def patch(root, evidence):
     transform("kernel_device_modules-6.6/Kconfig.ext", patch_kconfig_ext)
     transform("kernel_device_modules-6.6/drivers/input/touchscreen/Kconfig",
               patch_touchscreen_kconfig)
+    for relpath, key in REMOVE_VOID_SOURCE_PATHS.items():
+        transform("kernel_device_modules-6.6/" + relpath,
+                  lambda text, key=key: patch_remove_callback_void(text, key))
 
     ack_headers = device / "kernel/kleaf/ack_headers.bzl"
     ack_headers.write_bytes(ACK_HEADERS_PATH.read_bytes())
@@ -744,7 +804,7 @@ def patch(root, evidence):
     write_json(evidence / "patch-report.json", report)
     print("Workspace patch applied: symbol_list=None, dtb_files=[], ack_headers, mgk_info, "
           "mgk_internal/mgk_ko local repos, scheduler deferrals, ACK 6.12 user module_outs, "
-          "dtbs goal removed")
+          "void .remove callbacks, dtbs goal removed")
 
 
 def verify_sources(root, evidence, name):

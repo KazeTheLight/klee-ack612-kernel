@@ -306,6 +306,14 @@ class PatchTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "anchor not found"):
             ci.patch_touchscreen_kconfig("config FOO\n")
 
+    def test_remove_callbacks_become_void(self):
+        for key, (old, new) in ci.REMOVE_VOID_SOURCE_PATCHES.items():
+            self.assertEqual(ci.patch_remove_callback_void(old, key), new)
+            self.assertIn("static void", new)
+            self.assertNotIn("return 0;", new)
+            with self.assertRaisesRegex(ValueError, "anchor not found"):
+                ci.patch_remove_callback_void(old.replace("static int", "static void"), key)
+
     def test_build_config_dtbs_removed(self):
         result = ci.patch_build_config(BUILD_CONFIG_FIXTURE)
         self.assertNotIn("\ndtbs\n", result)
