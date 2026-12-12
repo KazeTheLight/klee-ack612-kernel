@@ -307,8 +307,11 @@ class ModeAndCacheTests(unittest.TestCase):
             msync.mkdir(parents=True)
             (msync / "BUILD.bazel").write_text("")
             files = ci.mgk_local_repo_files(vendor)
-            self.assertIn("build_setting_default = false", files["mgk_internal"]["BUILD.bazel"])
-            self.assertIn("build_setting_default = true", files["mgk_ko"]["BUILD.bazel"])
+            # Starlark booleans are capitalized; lowercase does not parse.
+            self.assertIn("build_setting_default = False", files["mgk_internal"]["BUILD.bazel"])
+            self.assertIn("build_setting_default = True", files["mgk_ko"]["BUILD.bazel"])
+            self.assertNotIn("build_setting_default = false", files["mgk_internal"]["BUILD.bazel"])
+            self.assertNotIn("build_setting_default = true", files["mgk_ko"]["BUILD.bazel"])
             self.assertIn("@@//build/bazel_mgk_rules:kernel_version_6.6",
                           files["mgk_ko"]["BUILD.bazel"])
             self.assertNotIn('"@//build/bazel_mgk_rules', files["mgk_ko"]["BUILD.bazel"])
@@ -318,7 +321,7 @@ class ModeAndCacheTests(unittest.TestCase):
             internal.mkdir()
             (internal / "klee_enable").write_text("")
             files = ci.mgk_local_repo_files(vendor)
-            self.assertIn("build_setting_default = true", files["mgk_internal"]["BUILD.bazel"])
+            self.assertIn("build_setting_default = True", files["mgk_internal"]["BUILD.bazel"])
 
     def test_graph_diagnostics_and_result_are_mode_aware(self):
         with tempfile.TemporaryDirectory() as directory:

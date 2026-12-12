@@ -374,7 +374,9 @@ def mgk_local_repo_files(vendor_root):
         "",
         "bool_flag(",
         '    name = "msync2_lic",',
-        f"    build_setting_default = {str(msync_default).lower()},",
+        # Starlark booleans are capitalized (True/False); lowercase
+        # true/false is a parse error (CI run 49000488251).
+        f"    build_setting_default = {msync_default},",
         '    visibility = ["//visibility:public"],',
         ")",
         'config_setting(name = "msync2_lic_set", flag_values = {":msync2_lic": "true"})',
@@ -395,7 +397,7 @@ def mgk_local_repo_files(vendor_root):
                 'load("@bazel_skylib//rules:common_settings.bzl", "bool_flag")\n\n'
                 "bool_flag(\n"
                 '    name = "mgk_internal",\n'
-                f"    build_setting_default = {str(internal_default).lower()},\n"
+                f"    build_setting_default = {internal_default},\n"
                 '    visibility = ["//visibility:public"],\n'
                 ")\n"
             ),
