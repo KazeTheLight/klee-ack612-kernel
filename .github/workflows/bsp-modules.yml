@@ -53,8 +53,14 @@ jobs:
       - name: Initialize pinned Repo and BSP manifest
         run: python3 ci/bsp_ci.py bootstrap
 
+      # Every checkpoint step is auxiliary: none of them may fail the job
+      # or skip `repo sync`. continue-on-error keeps the default success()
+      # condition of the sync step true even when the key computation or
+      # the restore itself fails; guards on an empty key skip cache calls
+      # that would only error out.
       - name: Compute source checkpoint key
         id: bsp-cache-key
+        continue-on-error: true
         run: echo "key=$(python3 ci/bsp_ci.py cache-key)" >> "$GITHUB_OUTPUT"
 
       # Checkpoint is only the Repo object store and project metadata.
@@ -62,6 +68,7 @@ jobs:
       # preflight; a cache miss (or a failed restore) simply means a
       # full sync, so restore must not fail the job or skip sync.
       - name: Restore Repo source checkpoint
+        if: ${{ steps.bsp-cache-key.outputs.key != '' }}
         id: repo-cache-restore
         continue-on-error: true
         uses: actions/cache/restore@5a3ec84eff668545956fd18022155c47e93e2684  # v4.2.3
@@ -71,12 +78,21 @@ jobs:
             ${{ env.KERNEL_ROOT }}/.repo/projects
           key: ${{ steps.bsp-cache-key.outputs.key }}
 
+      # A restore that fails midway (truncated download, full disk) can
+      # leave partial .repo state behind; continue-on-error alone would
+      # then hand that corrupt state to `repo sync` instead of the
+      # promised full sync. Discard it so sync cold-clones cleanly.
+      - name: Discard partial Repo checkpoint after failed restore
+        if: ${{ steps.repo-cache-restore.outcome == 'failure' }}
+        continue-on-error: true
+        run: rm -rf -- "$KERNEL_ROOT/.repo/project-objects" "$KERNEL_ROOT/.repo/projects"
+
       - name: Sync immutable ACK and donor sources
         id: sync
         run: python3 ci/bsp_ci.py sync
 
       - name: Save Repo source checkpoint
-        if: ${{ success() && steps.sync.outcome == 'success' && steps.repo-cache-restore.outputs.cache-hit != 'true' }}
+        if: ${{ success() && steps.sync.outcome == 'success' && steps.bsp-cache-key.outputs.key != '' && steps.repo-cache-restore.outputs.cache-hit != 'true' }}
         continue-on-error: true
         uses: actions/cache/save@5a3ec84eff668545956fd18022155c47e93e2684  # v4.2.3
         with:

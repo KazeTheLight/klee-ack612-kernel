@@ -49,6 +49,10 @@ mgk_64_common_modules = ["fs/pstore/pstore_blk.ko"]
 mgk_64_common_eng_modules = []
 mgk_64_common_userdebug_modules = []
 mgk_64_common_user_modules = []
+mgk_64_platform_device_modules = {}
+mgk_64_platform_device_eng_modules = {}
+mgk_64_platform_device_userdebug_modules = {}
+mgk_64_platform_device_user_modules = {}
 '''
 
 MGK64_BEHAVIOR_FIXTURE = '''mgk_64_kleaf_modules = [
@@ -72,13 +76,23 @@ mgk_64_device_modules = [
     "drivers/misc/mediatek/performance/fpsgo_v3/mtk_fpsgo.ko",
     "y.ko",
 ]
-mgk_64_device_eng_modules = ["b.ko", "e.ko", "e.ko"]
+mgk_64_device_eng_modules = ["b.ko", "e.ko", "e.ko",
+    "drivers/misc/mediatek/performance/fpsgo_v3/mtk_fpsgo.ko"]
 mgk_64_device_userdebug_modules = ["d.ko", "f.ko"]
 mgk_64_device_user_modules = ["g.ko", "g.ko"]
 mgk_64_common_modules = ["fs/pstore/pstore_blk.ko", "a.ko", "fs/pstore/pstore_blk.ko"]
 mgk_64_common_eng_modules = ["b.ko", "fs/pstore/pstore_blk.ko", "b.ko", "c.ko"]
 mgk_64_common_userdebug_modules = ["d.ko", "d.ko"]
 mgk_64_common_user_modules = []
+mgk_64_platform_device_modules = {
+    "drivers/misc/mediatek/performance/fpsgo_v3/mtk_fpsgo.ko": "mt6899",
+    "drivers/misc/mediatek/keep.ko": "mt6899",
+}
+mgk_64_platform_device_eng_modules = {
+    "drivers/misc/mediatek/task_turbo/task_turbo.ko": "mt6899",
+}
+mgk_64_platform_device_userdebug_modules = {}
+mgk_64_platform_device_user_modules = {}
 '''
 
 BUILD_CONFIG_FIXTURE = '''DEVICE_MODULES_DIR="kernel_device_modules-6.6"
@@ -143,10 +157,16 @@ class PatchTests(unittest.TestCase):
         self.assertIn("_lst.extend(_seen)", result)
         self.assertIn("while _item in _lst:", result)
         self.assertIn("_lst.remove(_item)", result)
-        self.assertIn("while _path in mgk_64_device_modules:", result)
-        self.assertIn("mgk_64_device_modules.remove(_path)", result)
+        # Deferred device paths leave every device list and every platform
+        # dict, so get_real_modules_list cannot re-add them.
+        self.assertIn("while _path in _lst:", result)
+        self.assertIn("_lst.remove(_path)", result)
+        self.assertIn("if _path in _dct:", result)
+        self.assertIn("_dct.pop(_path)", result)
         self.assertIn("if _item in _common:", result)
         self.assertIn("_device.remove(_item)", result)
+        for name in ci.MGK64_PLATFORM_DICTS:
+            self.assertIn(name, result)
         for name in ci.MGK64_ALL_LISTS:
             # Every deduped list must be referenced by the generated block.
             self.assertIn(name, result)
@@ -174,6 +194,17 @@ class PatchTests(unittest.TestCase):
         self.assertEqual(namespace["mgk_64_device_eng_modules"], ["e.ko"])
         self.assertEqual(namespace["mgk_64_device_userdebug_modules"], ["f.ko"])
         self.assertEqual(namespace["mgk_64_device_user_modules"], ["g.ko"])
+        # Deferred device paths are also gone from variant device lists
+        # (fpsgo was seeded into the eng list above) and popped from the
+        # platform dicts define_mgk would otherwise re-add them from.
+        for name in ci.MGK64_DEVICE_LISTS:
+            for path in ci.DEFERRED_DEVICE_PATHS:
+                self.assertNotIn(path, namespace[name])
+        self.assertEqual(namespace["mgk_64_platform_device_modules"],
+                         {"drivers/misc/mediatek/keep.ko": "mt6899"})
+        self.assertEqual(namespace["mgk_64_platform_device_eng_modules"], {})
+        self.assertEqual(namespace["mgk_64_platform_device_userdebug_modules"], {})
+        self.assertEqual(namespace["mgk_64_platform_device_user_modules"], {})
         for name in ci.MGK64_ALL_LISTS:
             values = namespace[name]
             self.assertEqual(len(values), len(set(values)), name)
@@ -184,6 +215,11 @@ class PatchTests(unittest.TestCase):
     def test_mgk64_patch_missing_list_rejected(self):
         broken = MGK64_FIXTURE.replace("mgk_64_common_user_modules = []\n", "")
         with self.assertRaisesRegex(ValueError, "module list not defined"):
+            ci.patch_mgk_64_bzl(broken)
+
+    def test_mgk64_patch_missing_platform_dict_rejected(self):
+        broken = MGK64_FIXTURE.replace("mgk_64_platform_device_user_modules = {}\n", "")
+        with self.assertRaisesRegex(ValueError, "platform dict not defined"):
             ci.patch_mgk_64_bzl(broken)
 
     def test_mgk64_patch_twice_rejected(self):
@@ -366,8 +402,8 @@ class WorkflowTests(unittest.TestCase):
         # Collect/upload stay gated on the real build step outcome.
         self.assertIn("steps.build.outcome == 'success'", workflow)
         # Checkpoint: exact helper key, restore after bootstrap and before
-        # sync, save after a successful sync, both paths exactly twice
-        # (restore + save), pinned action, no prefix fallback keys.
+        # sync, save after a successful sync, both paths referenced by
+        # restore + cleanup + save, pinned action, no prefix fallback keys.
         pin = "actions/cache/restore@5a3ec84eff668545956fd18022155c47e93e2684"
         save_pin = "actions/cache/save@5a3ec84eff668545956fd18022155c47e93e2684"
         self.assertIn(pin, workflow)
@@ -383,11 +419,33 @@ class WorkflowTests(unittest.TestCase):
         # A failed restore must degrade to a full sync, never skip it:
         # without continue-on-error the step failure makes the default
         # success() condition of the sync step false and kills the run.
+        # The same isolation covers the key computation feeding restore,
+        # and restore/save are skipped (not errored) on an empty key.
         restore_block = workflow[workflow.index("Restore Repo source checkpoint"):
                                  workflow.index("Sync immutable ACK and donor sources")]
         self.assertIn("continue-on-error: true", restore_block)
-        self.assertEqual(workflow.count(".repo/project-objects"), 2)
-        self.assertEqual(workflow.count(".repo/projects"), 2)
+        self.assertIn("steps.bsp-cache-key.outputs.key != ''", restore_block)
+        key_block = workflow[workflow.index("Compute source checkpoint key"):
+                             workflow.index("Restore Repo source checkpoint")]
+        self.assertIn("continue-on-error: true", key_block)
+        self.assertIn("steps.bsp-cache-key.outputs.key != '' && "
+                      "steps.repo-cache-restore.outputs.cache-hit", workflow)
+        # A restore that fails midway may leave partial .repo state that
+        # would poison sync instead of cold-cloning; it must be discarded
+        # between restore and sync.
+        cleanup = "Discard partial Repo checkpoint after failed restore"
+        self.assertIn(cleanup, workflow)
+        self.assertIn("steps.repo-cache-restore.outcome == 'failure'", workflow)
+        self.assertLess(workflow.index(pin), workflow.index(cleanup))
+        self.assertLess(workflow.index(cleanup), workflow.index("bsp_ci.py sync"))
+        cleanup_block = workflow[workflow.index(cleanup):
+                                 workflow.index("Sync immutable ACK and donor sources")]
+        self.assertIn("continue-on-error: true", cleanup_block)
+        self.assertIn('rm -rf -- "$KERNEL_ROOT/.repo/project-objects" '
+                      '"$KERNEL_ROOT/.repo/projects"', cleanup_block)
+        # Restore + cleanup + save reference each checkpoint path.
+        self.assertEqual(workflow.count(".repo/project-objects"), 3)
+        self.assertEqual(workflow.count(".repo/projects"), 3)
         self.assertNotIn("out_bazel", workflow)
         self.assertNotIn("bazel-bin", workflow)
 

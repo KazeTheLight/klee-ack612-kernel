@@ -89,6 +89,16 @@ MGK64_DEVICE_LISTS = [
     "mgk_64_device_user_modules",
 ]
 MGK64_ALL_LISTS = MGK64_KLEAF_LISTS + MGK64_COMMON_LISTS + MGK64_DEVICE_LISTS
+# Platform dicts (.ko path -> platform) defined in the donor mgk_64.bzl and
+# fed to define_mgk alongside the device lists. get_real_modules_list can
+# re-add a module from these dicts even when it was removed from a device
+# list, so deferred device paths must be popped here too.
+MGK64_PLATFORM_DICTS = [
+    "mgk_64_platform_device_modules",
+    "mgk_64_platform_device_eng_modules",
+    "mgk_64_platform_device_userdebug_modules",
+    "mgk_64_platform_device_user_modules",
+]
 # Bump when the checkpoint layout (.repo/projects + .repo/project-objects)
 # or the key derivation changes; the key also hashes the manifest bytes.
 CACHE_KEY_VERSION = "1"
@@ -248,6 +258,9 @@ def patch_mgk_64_bzl(text):
     for name in MGK64_ALL_LISTS:
         if not re.search(rf"^{re.escape(name)}\s*=", text, re.MULTILINE):
             raise ValueError(f"mgk_64.bzl module list not defined in donor file: {name}")
+    for name in MGK64_PLATFORM_DICTS:
+        if not re.search(rf"^{re.escape(name)}\s*=", text, re.MULTILINE):
+            raise ValueError(f"mgk_64.bzl platform dict not defined in donor file: {name}")
     # NOTE: top-level for/if statements and variable redeclaration are
     # illegal in Starlark .bzl files; deferral must live in a function
     # (like the donor get_overlay_modules_list) called at load time.
@@ -260,10 +273,14 @@ def patch_mgk_64_bzl(text):
     #    base already carries modules the donor list adds again
     #    (fs/pstore/pstore_blk.ko in mgk_64_common_eng_modules), so the
     #    duplicates live inside a single list, not between device/common.
-    # 2. Scheduler deferral, removing every occurrence.
+    # 2. Scheduler deferral, removing every occurrence: kleaf labels from
+    #    all kleaf lists; deferred device paths from all device lists and
+    #    popped from all platform dicts, so get_real_modules_list in
+    #    define_mgk cannot re-add them from a platform dict.
     # 3. Cross dedupe of device lists against the matching common list.
-    # Mutation is in place (clear/extend, remove) on lists defined in this
-    # file; the loaded mgk_module_* lists are frozen and never touched.
+    # Mutation is in place (clear/extend, remove, pop) on lists/dicts
+    # defined in this file; the loaded mgk_module_* lists are frozen and
+    # never touched.
     block = ["", DEFER_MARKER]
     block.append('_ack612_deferred_kleaf = [')
     for label in DEFERRED_KLEAF_LABELS:
@@ -291,9 +308,14 @@ def patch_mgk_64_bzl(text):
     block.append("        for _item in _ack612_deferred_kleaf:")
     block.append("            while _item in _lst:")
     block.append("                _lst.remove(_item)")
-    block.append("    for _path in _ack612_deferred_device:")
-    block.append("        while _path in mgk_64_device_modules:")
-    block.append("            mgk_64_device_modules.remove(_path)")
+    block.append("    for _lst in [" + ", ".join(MGK64_DEVICE_LISTS) + "]:")
+    block.append("        for _path in _ack612_deferred_device:")
+    block.append("            while _path in _lst:")
+    block.append("                _lst.remove(_path)")
+    block.append("    for _dct in [" + ", ".join(MGK64_PLATFORM_DICTS) + "]:")
+    block.append("        for _path in _ack612_deferred_device:")
+    block.append("            if _path in _dct:")
+    block.append("                _dct.pop(_path)")
     block.append("    # Dedupe device lists against common lists: ACK 6.12 modules.bzl")
     block.append("    # already contains modules the donor device list carried for 6.6")
     block.append("    # (e.g. fs/pstore/pstore_blk.ko); Kleaf rejects duplicate outs.")
