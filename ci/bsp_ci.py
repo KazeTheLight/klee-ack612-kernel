@@ -224,6 +224,13 @@ def patch_build_config(text):
     return result
 
 
+def policy(root, evidence):
+    approved = enforce_operation(root, evidence)
+    write_json(evidence / "approved-build-policy.json", approved)
+    print("Policy: BSP modules only; scheduler deferred; no DTB generation, packaging, "
+          "or device operations")
+
+
 def resource_snapshot(root):
     existing = root
     while not existing.exists():

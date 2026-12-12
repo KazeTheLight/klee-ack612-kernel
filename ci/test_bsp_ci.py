@@ -137,6 +137,25 @@ class PolicyTests(unittest.TestCase):
                 with self.assertRaisesRegex(PermissionError, "approved scope"):
                     ci.enforce_build_policy()
 
+    def test_main_policy_dispatch_records_success(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            env = {"GITHUB_ACTIONS": "true", "GITHUB_REPOSITORY": ci.REPOSITORY,
+                   "RUNNER_TEMP": str(root)}
+            with patch.dict(os.environ, env, clear=True), \
+                 patch.object(ci.platform, "system", return_value="Linux"), \
+                 patch.object(ci, "CHECKOUT", root), \
+                 patch.object(sys, "argv", ["bsp_ci.py", "policy"]), \
+                 patch.object(ci.subprocess, "Popen") as popen, \
+                 patch.object(ci.subprocess, "run") as run, patch.object(ci, "urlopen") as network:
+                ci.main()
+            approved = ci.load_json(root / "ci-evidence-bsp/approved-build-policy.json")
+            self.assertEqual(approved, ci.APPROVED_POLICY)
+            self.assertEqual(ci.load_json(root / "ci-evidence-bsp/policy.json")["status"], "success")
+            popen.assert_not_called()
+            run.assert_not_called()
+            network.assert_not_called()
+
     def test_local_operations_rejected(self):
         with patch.dict(os.environ, {"GITHUB_ACTIONS": "false"}, clear=True):
             with self.assertRaisesRegex(ValueError, "only in GitHub Actions"):
