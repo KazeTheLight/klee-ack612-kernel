@@ -197,19 +197,22 @@ def patch_mgk_64_bzl(text):
     for label in DEFERRED_KLEAF_LABELS:
         if label not in text:
             raise ValueError(f"Deferred kleaf label not present in donor mgk_64.bzl: {label}")
+    # NOTE: top-level for/if statements are illegal in Starlark .bzl files;
+    # filtering must use comprehensions (caught by CI run 48988964316).
     block = ["", DEFER_MARKER]
-    block.append("_ack612_deferred_kleaf = [")
+    block.append("_ack612_deferred_kleaf = ["]
     for label in DEFERRED_KLEAF_LABELS:
         block.append(f'    "{label}",')
     block.append("]")
-    block.append("for _ack612_list in [mgk_64_kleaf_modules, mgk_64_kleaf_eng_modules, "
-                 "mgk_64_kleaf_userdebug_modules, mgk_64_kleaf_user_modules]:")
-    block.append("    for _ack612_item in _ack612_deferred_kleaf:")
-    block.append("        if _ack612_item in _ack612_list:")
-    block.append("            _ack612_list.remove(_ack612_item)")
+    block.append("_ack612_deferred_device = ["]
     for path in DEFERRED_DEVICE_PATHS:
-        block.append(f'if "{path}" in mgk_64_device_modules:')
-        block.append(f'    mgk_64_device_modules.remove("{path}")')
+        block.append(f'    "{path}",')
+    block.append("]")
+    block.append("mgk_64_kleaf_modules = [x for x in mgk_64_kleaf_modules if x not in _ack612_deferred_kleaf]")
+    block.append("mgk_64_kleaf_eng_modules = [x for x in mgk_64_kleaf_eng_modules if x not in _ack612_deferred_kleaf]")
+    block.append("mgk_64_kleaf_userdebug_modules = [x for x in mgk_64_kleaf_userdebug_modules if x not in _ack612_deferred_kleaf]")
+    block.append("mgk_64_kleaf_user_modules = [x for x in mgk_64_kleaf_user_modules if x not in _ack612_deferred_kleaf]")
+    block.append("mgk_64_device_modules = [x for x in mgk_64_device_modules if x not in _ack612_deferred_device]")
     block.append("")
     return text + "\n".join(block)
 
@@ -576,7 +579,8 @@ def diagnostics(root, evidence):
     build_log = evidence / "build-command.log"
     if build_log.is_file():
         for line in build_log.read_text(errors="replace").splitlines():
-            if any(mark in line for mark in ("error:", "FAILED:", "undefined!", "Exec format")):
+            lowered = line.lower()
+            if any(mark in lowered for mark in ("error:", "failed", "undefined!", "exec format")):
                 error_lines.append(line.strip()[:300])
     (evidence / "error-summary.txt").write_text(
         f"matched error lines: {len(error_lines)}\n" + "\n".join(error_lines[:300]) + "\n",

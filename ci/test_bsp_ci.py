@@ -94,7 +94,11 @@ class PatchTests(unittest.TestCase):
             "//vendor/mediatek/kernel_modules/fpsgo_cus:fpsgo_cus",
         ):
             self.assertIn(label, result)
-        self.assertIn('mgk_64_device_modules.remove("drivers/misc/mediatek/task_turbo/task_turbo.ko")', result)
+        self.assertIn('"drivers/misc/mediatek/task_turbo/task_turbo.ko"', result)
+        self.assertIn("mgk_64_device_modules = [x for x in mgk_64_device_modules "
+                      "if x not in _ack612_deferred_device]", result)
+        self.assertIn("mgk_64_kleaf_modules = [x for x in mgk_64_kleaf_modules "
+                      "if x not in _ack612_deferred_kleaf]", result)
 
     def test_mgk64_patch_twice_rejected(self):
         once = ci.patch_mgk_64_bzl(MGK64_FIXTURE)
