@@ -99,8 +99,11 @@ MGK64_PLATFORM_DICTS = [
     "mgk_64_platform_device_userdebug_modules",
     "mgk_64_platform_device_user_modules",
 ]
-# Bump when the checkpoint layout (.repo/projects + .repo/project-objects)
-# or the key derivation changes; the key also hashes the manifest bytes.
+# Bump when the checkpoint layout (.repo/projects + .repo/project-objects),
+# the key derivation, or the bootstrap/sync flags change. The flag set is
+# NOT covered by the manifest hash in the key, so this version is the only
+# invalidation mechanism for it; it is also the escape hatch if a shallow
+# clone-depth=1 fetch loop keeps missing the exact key.
 CACHE_KEY_VERSION = "1"
 BSP_MODES = ("graph", "build")
 
@@ -316,9 +319,10 @@ def patch_mgk_64_bzl(text):
     block.append("        for _path in _ack612_deferred_device:")
     block.append("            if _path in _dct:")
     block.append("                _dct.pop(_path)")
-    block.append("    # Dedupe device lists against common lists: ACK 6.12 modules.bzl")
-    block.append("    # already contains modules the donor device list carried for 6.6")
-    block.append("    # (e.g. fs/pstore/pstore_blk.ko); Kleaf rejects duplicate outs.")
+    block.append("    # Cross-dedupe device lists against the common lists: the same .ko")
+    block.append("    # must not be claimed by both the common kernel_build outs and the")
+    block.append("    # device module outs (on the pinned donor the only remaining overlap")
+    block.append("    # after intra-list dedupe is mm/zsmalloc.ko, base list to base list).")
     block.append("    for _common, _device in [")
     block.append("        (mgk_64_common_modules, mgk_64_device_modules),")
     block.append("        (mgk_64_common_eng_modules, mgk_64_device_eng_modules),")
@@ -767,7 +771,13 @@ def diagnostics(root, evidence):
 
 def result(root, evidence):
     mode = bsp_mode()
-    record = load_json(evidence / f"{mode}-command.json")
+    try:
+        record = load_json(evidence / f"{mode}-command.json")
+    except (OSError, ValueError):
+        # The graph/build step never ran (earlier gate failed first); that
+        # is a failed result, not a crash.
+        print(f"BSP {mode} status: not-run (no {mode}-command record; see diagnostics artifact)")
+        return 1
     print(f"BSP {mode} status: {record.get('status')} (see diagnostics artifact)")
     return 0 if record.get("status") == "success" else 1
 

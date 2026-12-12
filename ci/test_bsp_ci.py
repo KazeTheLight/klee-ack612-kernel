@@ -318,6 +318,14 @@ class ModeAndCacheTests(unittest.TestCase):
                 ci.write_json(evidence / "graph-command.json", {"status": "failed"})
                 self.assertEqual(ci.result(None, evidence), 1)
 
+    def test_result_without_command_record_is_clean_failure(self):
+        # An earlier gate may fail before the graph/build step ever runs;
+        # result() must report that as a clean failure, not crash.
+        with tempfile.TemporaryDirectory() as directory:
+            evidence = Path(directory)
+            with patch.dict(os.environ, {"BSP_MODE": "graph"}, clear=True):
+                self.assertEqual(ci.result(None, evidence), 1)
+
     def test_build_diagnostics_stay_build_shaped(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory) / "ws"
