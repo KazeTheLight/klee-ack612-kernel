@@ -1,8 +1,18 @@
 import os
+import struct
 import unittest
 from unittest.mock import patch
 
 import package_boot as pb
+
+
+def synthetic_header(kernel_size=12345):
+    header = bytearray(4096)
+    header[:8] = b"ANDROID!"
+    struct.pack_into("<I", header, 8, kernel_size)
+    struct.pack_into("<I", header, 20, pb.HEADER_SIZE)
+    struct.pack_into("<I", header, 40, 4)
+    return header
 
 
 class BannerTests(unittest.TestCase):
@@ -19,6 +29,24 @@ class BannerTests(unittest.TestCase):
     def test_missing_banner_rejected(self):
         with self.assertRaisesRegex(ValueError, "banner not found"):
             pb.extract_kernel_release(b"no banner here")
+
+
+class HeaderTests(unittest.TestCase):
+    def test_compact_v4_header_layout_accepted(self):
+        pb.check_boot_header(bytes(synthetic_header()), 12345)
+
+    def test_v3_v4_field_mutations_rejected(self):
+        mutations = []
+        for offset, value in ((8, 999), (12, 1), (16, 1), (20, 1648), (24, 1), (36, 4096), (40, 3), (1580, 4096)):
+            header = synthetic_header()
+            struct.pack_into("<I", header, offset, value)
+            mutations.append(header)
+        header = synthetic_header()
+        header[100] = 1
+        mutations.append(header)
+        for index, mutated in enumerate(mutations):
+            with self.subTest(index=index), self.assertRaises(ValueError):
+                pb.check_boot_header(bytes(mutated), 12345)
 
 
 class ToolPinTests(unittest.TestCase):

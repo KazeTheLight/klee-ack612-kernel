@@ -125,6 +125,26 @@ def check_digest(blob, payload, expected_name):
     return info
 
 
+def check_boot_header(output, kernel_size_expected):
+    """Validate the compact v3/v4 boot header layout written by mkbootimg.
+
+    Layout (bootimg.h v3/v4): magic, kernel_size, ramdisk_size, os_version,
+    header_size, reserved[4], header_version, cmdline[1536],
+    boot_signature_size. There are no address/page_size fields in v3/v4.
+    """
+    if output[:8] != b"ANDROID!":
+        raise ValueError("Boot magic mismatch")
+    kernel_size, ramdisk_size, os_version, header_size = struct.unpack_from("<IIII", output, 8)
+    reserved = struct.unpack_from("<IIII", output, 24)
+    header_version = struct.unpack_from("<I", output, 40)[0]
+    signature_size = struct.unpack_from("<I", output, HEADER_SIZE - 4)[0]
+    if (kernel_size, ramdisk_size, os_version, header_size, header_version, signature_size) != \
+            (kernel_size_expected, 0, 0, HEADER_SIZE, 4, 0) or any(reserved):
+        raise ValueError("Boot header fields differ from kernel-only v4 layout")
+    if any(output[44:HEADER_SIZE - 4]):
+        raise ValueError("Boot cmdline must be empty")
+
+
 def run_tool(args, cwd=None):
     result = subprocess.run(args, cwd=cwd, capture_output=True, text=True, timeout=300)
     if result.returncode != 0:
@@ -228,15 +248,7 @@ def main():
 
             if len(output) != PARTITION_SIZE:
                 raise ValueError(f"Packaged size {len(output)} != {PARTITION_SIZE}")
-            if output[:8] != b"ANDROID!":
-                raise ValueError("Boot magic mismatch")
-            kernel_size, ramdisk_size = struct.unpack_from("<II", output, 8)[0], struct.unpack_from("<I", output, 16)[0]
-            page_size, header_version, os_version = struct.unpack_from("<III", output, 36)
-            if (kernel_size, ramdisk_size, page_size, header_version, os_version) != \
-                    (len(kernel), 0, PAGE_SIZE, 4, 0):
-                raise ValueError("Boot header fields differ from kernel-only v4 layout")
-            if any(output[64:576]):
-                raise ValueError("Boot cmdline must be empty")
+            check_boot_header(output, len(kernel))
             if any(output[HEADER_SIZE:PAGE_SIZE]):
                 raise ValueError("Header padding nonzero")
             kernel_end = PAGE_SIZE + len(kernel)
