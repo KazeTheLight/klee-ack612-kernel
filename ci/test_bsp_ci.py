@@ -38,7 +38,15 @@ mgk_64_kleaf_user_modules = []
 mgk_64_device_modules = [
     "drivers/misc/mediatek/task_turbo/task_turbo.ko",
     "drivers/misc/mediatek/performance/fpsgo_v3/mtk_fpsgo.ko",
+    "fs/pstore/pstore_blk.ko",
 ]
+mgk_64_device_eng_modules = []
+mgk_64_device_userdebug_modules = []
+mgk_64_device_user_modules = []
+mgk_64_common_modules = ["fs/pstore/pstore_blk.ko"]
+mgk_64_common_eng_modules = []
+mgk_64_common_userdebug_modules = []
+mgk_64_common_user_modules = []
 '''
 
 BUILD_CONFIG_FIXTURE = '''DEVICE_MODULES_DIR="kernel_device_modules-6.6"
@@ -100,6 +108,8 @@ class PatchTests(unittest.TestCase):
         self.assertIn("def _ack612_defer_scheduler():", result)
         self.assertIn("_lst.remove(_item)", result)
         self.assertIn("mgk_64_device_modules.remove(_path)", result)
+        self.assertIn("if _item in _common:", result)
+        self.assertIn("_device.remove(_item)", result)
         self.assertTrue(result.rstrip().endswith("_ack612_defer_scheduler()"))
 
     def test_mgk64_patch_twice_rejected(self):
