@@ -3,3 +3,5 @@ __pycache__/
 ci-evidence/
 artifacts/
 boot-artifacts/
+ci-evidence-bsp/
+modules-artifact/

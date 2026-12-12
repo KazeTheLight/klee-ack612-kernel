@@ -1,0 +1,88 @@
+name: ACK 6.12 klee BSP modules (first attempt)
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ack612-bsp-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  bsp:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 360
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Checkout manifest and CI helpers
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+
+      - name: Select isolated BSP workspace
+        run: printf 'KERNEL_ROOT=%s/ack612-bsp\n' "$RUNNER_TEMP" >> "$GITHUB_ENV"
+
+      - name: Test helpers and validate BSP manifest
+        run: |
+          python3 -m unittest discover -s ci -p 'test_*.py' -v
+          python3 ci/bsp_ci.py validate
+
+      - name: Gate BSP build policy and scope
+        run: python3 ci/bsp_ci.py policy
+
+      - name: Install host prerequisites
+        run: |
+          sudo apt-get update
+          sudo apt-get install --no-install-recommends -y ca-certificates git gnupg python3 rsync
+
+      - name: Initialize pinned Repo and BSP manifest
+        run: python3 ci/bsp_ci.py bootstrap
+
+      - name: Sync immutable ACK and donor sources
+        run: python3 ci/bsp_ci.py sync
+
+      - name: Apply BSP build-graph patches (no DTB generation)
+        run: python3 ci/bsp_ci.py patch
+
+      - name: Gate revisions, patches, and toolchains
+        run: python3 ci/bsp_ci.py preflight
+
+      - name: Build klee customer modules (first attempt)
+        id: build
+        continue-on-error: true
+        run: python3 ci/bsp_ci.py build
+
+      - name: Collect built modules artifact payload
+        if: ${{ success() && steps.build.outcome == 'success' }}
+        run: python3 ci/bsp_ci.py collect
+
+      - name: Collect milestone diagnostics and error summary
+        if: ${{ always() }}
+        run: python3 ci/bsp_ci.py diagnostics
+
+      - name: Upload diagnostics
+        if: ${{ always() }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: ack612-bsp-diagnostics-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ci-evidence-bsp/
+          if-no-files-found: error
+          retention-days: 14
+          compression-level: 6
+
+      - name: Upload built modules
+        if: ${{ success() && steps.build.outcome == 'success' }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: ack612-bsp-modules-${{ github.run_id }}-${{ github.run_attempt }}
+          path: modules-artifact/
+          if-no-files-found: error
+          retention-days: 7
+          compression-level: 1
+
+      - name: Report build result as job status
+        run: python3 ci/bsp_ci.py result

@@ -1,0 +1,12 @@
+{
+  "schema": 1,
+  "scope": "ack612-bsp-modules-first-attempt",
+  "approval": "user-approved-bsp-audit-then-build-2026-12-12",
+  "kernel_sources": "ack-6.12.97-at-legacy-kernel-6.6-path",
+  "donor_pins": "device-c9d7eb83-vendor-9b1ddaa3-mgk-4ee34fc0",
+  "scheduler_modules": "deferred-sched_cus-sched_int-task_turbo_cus-task_turbo_int-fpsgo_cus-fpsgo_int",
+  "dtb_generation": "prohibited-no-dtbs-goal-or-dtb-files",
+  "distribution": false,
+  "image_packaging": false,
+  "device_operations": "none"
+}
