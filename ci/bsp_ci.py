@@ -100,11 +100,17 @@ MGK64_PLATFORM_DICTS = [
     "mgk_64_platform_device_user_modules",
 ]
 # ACK 6.12 builds these from the common kernel source, but the 6.6-era donor
-# module_outs lists never declared them. Kleaf's modules_install check fails
-# with "built but not copied" until they are listed as kernel_build outs
-# (CI run 49002419604, error-summary.txt). Declaring them in the common lists
-# also lets the existing cross-dedupe drop the donor device declaration of
-# mtk-socinfo.ko, so one .ko is not claimed by both outputs.
+# module_outs lists never declared them. Kleaf's modules_install check failed
+# with "built but not copied" for exactly these five paths in the user variant
+# (CI run 49002419604, error-summary.txt).
+#
+# Only the user list is touched. In the pinned mgk.bzl (4ee34fc0) the failing
+# target @@//kernel_device_modules-6.6:mgk_64_k66.user declares its modules
+# from common_user_modules; common_modules is consumed by the GKI base
+# kernel_build because build=user implies ack_build=ack. Declaring these paths
+# in common_modules (or in the unbuilt eng/userdebug lists) would make Kleaf
+# hunt for .ko files those builds may not produce, turning "built but not
+# copied" into "declared but not built".
 ACK612_EXTRA_MODULE_OUTS = [
     "drivers/firmware/arm_ffa/ffa-core.ko",
     "drivers/misc/rpmb-core.ko",
@@ -112,6 +118,13 @@ ACK612_EXTRA_MODULE_OUTS = [
     "drivers/soc/mediatek/mtk-socinfo.ko",
     "drivers/mmc/core/mmc_block.ko",
 ]
+# The donor also declares mtk-socinfo.ko as an in-tree device module. It has
+# to be dropped from every device list/dict so the same .ko is not claimed by
+# both the kernel_build implicit outs and the device kernel_module target.
+# The common<->device cross-dedupe in _ack612_defer_scheduler() only sees
+# common_modules, which we deliberately leave untouched, so this needs its
+# own explicit removal.
+ACK612_DUPLICATE_DEVICE_OUT = "drivers/soc/mediatek/mtk-socinfo.ko"
 # Bump when the checkpoint layout (.repo/projects + .repo/project-objects),
 # the key derivation, or the bootstrap/sync flags change. The flag set is
 # NOT covered by the manifest hash in the key, so this version is the only
@@ -351,19 +364,32 @@ def patch_mgk_64_bzl(text):
     block.append("            if _item in _common:")
     block.append("                _device.remove(_item)")
     block.append("")
-    # Must run before deferral: the cross-dedupe then removes the donor device
-    # declaration of mtk-socinfo.ko once it becomes a kernel_build module_out.
+    # Must run before deferral. Only mgk_64_common_user_modules is extended:
+    # that is the list that feeds the `user` kernel_build which failed in run
+    # 49002419604. common_modules belongs to the GKI base kernel build and
+    # eng/userdebug lists are never built here, so declaring the paths there
+    # would only risk "declared but not built" failures.
     block.append("_ack612_extra_module_outs = [")
     for path in ACK612_EXTRA_MODULE_OUTS:
         block.append(f'    "{path}",')
     block.append("]")
-    block.append("def _ack612_add_kernel_module_outs():")
-    block.append("    for _lst in [" + ", ".join(MGK64_COMMON_LISTS) + "]:")
-    block.append("        for _path in _ack612_extra_module_outs:")
-    block.append("            if _path not in _lst:")
-    block.append("                _lst.append(_path)")
+    block.append(f'_ack612_duplicate_device_out = "{ACK612_DUPLICATE_DEVICE_OUT}"')
+    block.append("def _ack612_add_user_kernel_module_outs():")
+    block.append("    for _path in _ack612_extra_module_outs:")
+    block.append("        if _path not in mgk_64_common_user_modules:")
+    block.append("            mgk_64_common_user_modules.append(_path)")
     block.append("")
-    block.append("_ack612_add_kernel_module_outs()")
+    block.append("def _ack612_drop_duplicate_device_out():")
+    block.append("    for _lst in [" + ", ".join(MGK64_DEVICE_LISTS) + "]:")
+    block.append("        for _candidate in list(_lst):")
+    block.append("            if _candidate == _ack612_duplicate_device_out:")
+    block.append("                _lst.remove(_candidate)")
+    block.append("    for _dct in [" + ", ".join(MGK64_PLATFORM_DICTS) + "]:")
+    block.append("        if _ack612_duplicate_device_out in _dct:")
+    block.append("            _dct.pop(_ack612_duplicate_device_out)")
+    block.append("")
+    block.append("_ack612_add_user_kernel_module_outs()")
+    block.append("_ack612_drop_duplicate_device_out()")
     block.append("_ack612_defer_scheduler()")
     block.append("")
     return text + "\n".join(block)
@@ -712,10 +738,12 @@ def patch(root, evidence):
     report["deferred_kleaf_labels"] = DEFERRED_KLEAF_LABELS
     report["deferred_device_paths"] = DEFERRED_DEVICE_PATHS
     report["ack612_extra_module_outs"] = ACK612_EXTRA_MODULE_OUTS
+    report["ack612_extra_module_outs_scope"] = "mgk_64_common_user_modules only"
+    report["ack612_dropped_device_out"] = ACK612_DUPLICATE_DEVICE_OUT
     report["layout"] = "ACK 6.12.97 at kernel-6.6 path; donor-era MGK pin 4ee34fc0; kernel_version flag 6.6"
     write_json(evidence / "patch-report.json", report)
     print("Workspace patch applied: symbol_list=None, dtb_files=[], ack_headers, mgk_info, "
-          "mgk_internal/mgk_ko local repos, scheduler deferrals, ACK 6.12 module_outs, "
+          "mgk_internal/mgk_ko local repos, scheduler deferrals, ACK 6.12 user module_outs, "
           "dtbs goal removed")
 
 

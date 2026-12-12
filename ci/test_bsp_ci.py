@@ -193,12 +193,14 @@ class PatchTests(unittest.TestCase):
         self.assertEqual(namespace["mgk_64_kleaf_eng_modules"], ["eng:eng", "other:other"])
         self.assertEqual(namespace["mgk_64_kleaf_userdebug_modules"], ["ud:ud"])
         self.assertEqual(namespace["mgk_64_kleaf_user_modules"], [])
+        # Only the user list feeds the built target; the base/GKI and the
+        # unbuilt variant lists must NOT be widened (they belong to other
+        # kernel_builds that may not produce these .ko files).
         self.assertEqual(namespace["mgk_64_common_modules"],
-                         ["fs/pstore/pstore_blk.ko", "a.ko"] + ci.ACK612_EXTRA_MODULE_OUTS)
+                         ["fs/pstore/pstore_blk.ko", "a.ko"])
         self.assertEqual(namespace["mgk_64_common_eng_modules"],
-                         ["b.ko", "fs/pstore/pstore_blk.ko", "c.ko"] + ci.ACK612_EXTRA_MODULE_OUTS)
-        self.assertEqual(namespace["mgk_64_common_userdebug_modules"],
-                         ["d.ko"] + ci.ACK612_EXTRA_MODULE_OUTS)
+                         ["b.ko", "fs/pstore/pstore_blk.ko", "c.ko"])
+        self.assertEqual(namespace["mgk_64_common_userdebug_modules"], ["d.ko"])
         self.assertEqual(namespace["mgk_64_common_user_modules"],
                          list(ci.ACK612_EXTRA_MODULE_OUTS))
         self.assertEqual(namespace["mgk_64_device_modules"], ["x.ko", "y.ko"])
@@ -223,22 +225,46 @@ class PatchTests(unittest.TestCase):
             for name in ci.MGK64_KLEAF_LISTS:
                 self.assertNotIn(label, namespace[name])
 
-    def test_mgk64_patch_declares_ack612_kernel_module_outs(self):
+    def test_mgk64_patch_declares_ack612_kernel_module_outs_user_only(self):
         # CI run 49002419604: Kleaf built 5 modules that the 6.6-era donor
-        # module_outs never listed and failed with "built but not copied".
-        # Exec the patched Starlark subset and assert the final lists.
+        # module_outs never listed and failed with "built but not copied" on
+        # @@//kernel_device_modules-6.6:mgk_64_k66.user. Only the user list
+        # feeds that target; widening the base/GKI or unbuilt variant lists
+        # would risk the opposite "declared but not built" error.
         namespace = {}
-        exec(ci.patch_mgk_64_bzl(MGK64_MODULE_OUTS_FIXTURE), namespace)
-        for name in ci.MGK64_COMMON_LISTS:
+        patched = ci.patch_mgk_64_bzl(MGK64_MODULE_OUTS_FIXTURE)
+        exec(patched, namespace)
+        for path in ci.ACK612_EXTRA_MODULE_OUTS:
+            self.assertIn(path, namespace["mgk_64_common_user_modules"])
+        self.assertEqual(
+            namespace["mgk_64_common_user_modules"],
+            list(ci.ACK612_EXTRA_MODULE_OUTS))
+        for name in ("mgk_64_common_modules", "mgk_64_common_eng_modules",
+                     "mgk_64_common_userdebug_modules"):
             for path in ci.ACK612_EXTRA_MODULE_OUTS:
-                self.assertIn(path, namespace[name], name)
+                self.assertNotIn(path, namespace[name], name)
+        for name in ci.MGK64_ALL_LISTS:
             self.assertEqual(len(namespace[name]), len(set(namespace[name])), name)
-        # mtk-socinfo.ko is also a donor device module; the cross-dedupe must
-        # drop the device claim so the same .ko is not built twice.
-        self.assertNotIn("drivers/soc/mediatek/mtk-socinfo.ko",
-                         namespace["mgk_64_device_modules"])
+        # mtk-socinfo.ko is also a donor base device module; it must be gone
+        # from every device list and platform dict, otherwise the same .ko is
+        # claimed by both the kernel_build and the device kernel_module.
+        for name in ci.MGK64_DEVICE_LISTS:
+            self.assertNotIn(ci.ACK612_DUPLICATE_DEVICE_OUT, namespace[name], name)
+        for name in ci.MGK64_PLATFORM_DICTS:
+            self.assertNotIn(ci.ACK612_DUPLICATE_DEVICE_OUT, namespace[name], name)
         # No Starlark-illegal construct was introduced.
-        self.assertNotIn("while ", ci.patch_mgk_64_bzl(MGK64_MODULE_OUTS_FIXTURE))
+        self.assertNotIn("while ", patched)
+
+    def test_mgk64_patch_drops_duplicate_out_from_platform_dict(self):
+        # Regression: the donor could re-add a device .ko from a platform
+        # dict via get_real_modules_list even after it left the device list.
+        fixture = MGK64_MODULE_OUTS_FIXTURE.replace(
+            "mgk_64_platform_device_modules = {}",
+            'mgk_64_platform_device_modules = {"drivers/soc/mediatek/mtk-socinfo.ko": "mt6899"}')
+        namespace = {}
+        exec(ci.patch_mgk_64_bzl(fixture), namespace)
+        self.assertNotIn(ci.ACK612_DUPLICATE_DEVICE_OUT,
+                         namespace["mgk_64_platform_device_modules"])
 
     def test_mgk64_patch_missing_list_rejected(self):
         broken = MGK64_FIXTURE.replace("mgk_64_common_user_modules = []\n", "")
