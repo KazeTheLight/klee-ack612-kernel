@@ -59,9 +59,11 @@ jobs:
 
       # Checkpoint is only the Repo object store and project metadata.
       # It never replaces `repo sync` or the HEAD revision gate in
-      # preflight; a cache miss simply means a full sync.
+      # preflight; a cache miss (or a failed restore) simply means a
+      # full sync, so restore must not fail the job or skip sync.
       - name: Restore Repo source checkpoint
         id: repo-cache-restore
+        continue-on-error: true
         uses: actions/cache/restore@5a3ec84eff668545956fd18022155c47e93e2684  # v4.2.3
         with:
           path: |

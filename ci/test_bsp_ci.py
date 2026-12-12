@@ -229,7 +229,7 @@ class ModeAndCacheTests(unittest.TestCase):
         self.assertNotIn("--nobuild", build_args)
         self.assertEqual(graph_args[-1], ci.BUILD_TARGET)
 
-    def test_bsp_mode_default_graph_and_invalid(self):
+    def test_bsp_mode_default_build_and_invalid(self):
         with patch.dict(os.environ, {}, clear=True):
             self.assertEqual(ci.bsp_mode(), "build")
         with patch.dict(os.environ, {"BSP_MODE": "graph"}, clear=True):
@@ -380,6 +380,12 @@ class WorkflowTests(unittest.TestCase):
         self.assertLess(workflow.index("bsp_ci.py sync"), workflow.index(save_pin))
         self.assertLess(workflow.index(save_pin), workflow.index("bsp_ci.py patch"))
         self.assertIn("steps.sync.outcome == 'success'", workflow)
+        # A failed restore must degrade to a full sync, never skip it:
+        # without continue-on-error the step failure makes the default
+        # success() condition of the sync step false and kills the run.
+        restore_block = workflow[workflow.index("Restore Repo source checkpoint"):
+                                 workflow.index("Sync immutable ACK and donor sources")]
+        self.assertIn("continue-on-error: true", restore_block)
         self.assertEqual(workflow.count(".repo/project-objects"), 2)
         self.assertEqual(workflow.count(".repo/projects"), 2)
         self.assertNotIn("out_bazel", workflow)
