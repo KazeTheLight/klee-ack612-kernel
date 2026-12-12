@@ -49,6 +49,28 @@ class HeaderTests(unittest.TestCase):
                 pb.check_boot_header(bytes(mutated), 12345)
 
 
+class TrailerTests(unittest.TestCase):
+    def fake_cert(self, size):
+        return b"AVB0" + bytes(size - 4)
+
+    def test_any_certificate_sizes_within_trailer(self):
+        for sizes in ((2240, 2240), (2176, 2240), (2304, 2176), (352, 360)):
+            with self.subTest(sizes=sizes):
+                first = self.fake_cert(sizes[0])
+                second = self.fake_cert(sizes[1])
+                trailer = pb.build_trailer(first, second)
+                self.assertEqual(len(trailer), pb.TRAILER_BLOCK)
+                self.assertEqual(trailer[:sizes[0]], first)
+                self.assertEqual(trailer[sizes[0]:sizes[0] + sizes[1]], second)
+                self.assertFalse(any(trailer[sizes[0] + sizes[1]:]))
+
+    def test_oversize_or_invalid_certificate_rejected(self):
+        with self.assertRaisesRegex(ValueError, "do not fit"):
+            pb.build_trailer(self.fake_cert(9000), self.fake_cert(9000))
+        with self.assertRaisesRegex(ValueError, "not a vbmeta"):
+            pb.build_trailer(b"NOPE" + bytes(300), self.fake_cert(2240))
+
+
 class ToolPinTests(unittest.TestCase):
     def test_vendored_tools_match_pinned_hashes(self):
         for name, expected in pb.TOOL_HASHES.items():

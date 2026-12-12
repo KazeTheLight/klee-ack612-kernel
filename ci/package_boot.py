@@ -33,8 +33,10 @@ PAGE_SIZE = 4096
 HEADER_SIZE = 1584
 PARTITION_SIZE = 67108864
 TRAILER_BLOCK = 16384
-CERT_BYTES = 2240
-FOOTER_VBMETA_BYTES = 2432
+# GKI certificate vbmeta sizes are not hardcoded: avbtool pads the aux
+# block to a 64-byte multiple, so the exact size depends on the kernel
+# release string length (2240 for the MiCode/stock releases). The trailer
+# layout below uses the actual generated blob lengths.
 CERT_SALT = "d00df00d"
 TESTKEY_PUBKEY_SHA1 = "2597c218aae470a130f61162feaae70afd97f011"
 TOOL_HASHES = {
@@ -145,6 +147,17 @@ def check_boot_header(output, kernel_size_expected):
         raise ValueError("Boot cmdline must be empty")
 
 
+def build_trailer(cert_boot, cert_generic):
+    """Assemble the 16 KiB trailer block from the two GKI certificates."""
+    for name, blob in (("boot", cert_boot), ("generic_kernel", cert_generic)):
+        if len(blob) < 256 or blob[:4] != b"AVB0":
+            raise ValueError(f"GKI certificate {name} is not a vbmeta blob")
+    trailer = cert_boot + cert_generic
+    if len(trailer) > TRAILER_BLOCK:
+        raise ValueError("GKI certificates do not fit the trailer block")
+    return trailer + bytes(TRAILER_BLOCK - len(trailer))
+
+
 def run_tool(args, cwd=None):
     result = subprocess.run(args, cwd=cwd, capture_output=True, text=True, timeout=300)
     if result.returncode != 0:
@@ -190,7 +203,7 @@ def main():
         if kernel[:4] != bytes.fromhex("02214c18"):
             raise ValueError("Image.lz4 is not LZ4 legacy frame")
         base_size = (PAGE_SIZE + len(kernel) + PAGE_SIZE - 1) // PAGE_SIZE * PAGE_SIZE
-        if base_size + TRAILER_BLOCK + FOOTER_VBMETA_BYTES > PARTITION_SIZE - 64:
+        if base_size + TRAILER_BLOCK + 4096 > PARTITION_SIZE - 64:
             raise ValueError("Kernel does not fit the 64 MiB boot partition layout")
         if (OUT_DIR / "boot.img").exists():
             raise FileExistsError("Refusing to overwrite packaged boot.img")
@@ -226,10 +239,7 @@ def main():
 
             cert_boot = make_cert(base_path, "boot", "cert_boot.avb0")
             cert_generic = make_cert(local_kernel, "generic_kernel", "cert_generic.avb0")
-            if len(cert_boot) != CERT_BYTES or len(cert_generic) != CERT_BYTES:
-                raise ValueError("GKI certificate sizes differ from stock layout")
-            trailer = cert_boot + cert_generic
-            trailer += bytes(TRAILER_BLOCK - len(trailer))
+            trailer = build_trailer(cert_boot, cert_generic)
             combined_path = work / "boot.img"
             combined_path.write_bytes(base + trailer)
             footer_args = [sys.executable, "-B", str(PACKAGING / "avbtool.py"), "add_hash_footer",
@@ -254,21 +264,29 @@ def main():
             kernel_end = PAGE_SIZE + len(kernel)
             if output[PAGE_SIZE:kernel_end] != kernel or any(output[kernel_end:base_size]):
                 raise ValueError("Kernel/padding mismatch")
-            cert1 = check_digest(output[base_size:base_size + CERT_BYTES], output[:base_size], "boot")
-            cert2 = check_digest(output[base_size + CERT_BYTES:base_size + 2 * CERT_BYTES], kernel, "generic_kernel")
+            cert_boot_size = len(cert_boot)
+            cert_generic_size = len(cert_generic)
+            cert1 = check_digest(output[base_size:base_size + cert_boot_size], output[:base_size], "boot")
+            cert2 = check_digest(output[base_size + cert_boot_size:base_size + cert_boot_size + cert_generic_size],
+                                 kernel, "generic_kernel")
+            if cert1["total_bytes"] != cert_boot_size or cert2["total_bytes"] != cert_generic_size:
+                raise ValueError("GKI certificate vbmeta size mismatch")
             if cert1["salt"].hex() != CERT_SALT or cert2["salt"].hex() != CERT_SALT:
                 raise ValueError("GKI certificate salt mismatch")
-            if any(output[base_size + 2 * CERT_BYTES:base_size + TRAILER_BLOCK]):
+            if any(output[base_size + cert_boot_size + cert_generic_size:base_size + TRAILER_BLOCK]):
                 raise ValueError("Trailer block padding nonzero")
             combined_size = base_size + TRAILER_BLOCK
             footer = output[-64:]
             if footer[:4] != b"AVBf":
                 raise ValueError("Missing AVB footer at partition end")
             footer_orig, footer_off, footer_size = struct.unpack_from(">QQQ", footer, 12)
-            if (footer_orig, footer_off) != (combined_size, combined_size) or footer_size != FOOTER_VBMETA_BYTES:
+            if (footer_orig, footer_off) != (combined_size, combined_size) or \
+                    not (0 < footer_size <= PARTITION_SIZE - 64 - combined_size):
                 raise ValueError("Footer offsets/sizes mismatch")
             vbmeta = check_digest(output[combined_size:combined_size + footer_size],
                                   output[:combined_size], "boot")
+            if vbmeta["total_bytes"] != footer_size:
+                raise ValueError("Footer vbmeta size mismatch")
             if vbmeta["salt"].hex() != kernel_sha:
                 raise ValueError("Footer vbmeta salt is not the compressed-kernel SHA-256")
             if any(output[combined_size + footer_size:PARTITION_SIZE - 64]):
@@ -289,13 +307,13 @@ def main():
                 boot_img_bytes=len(output),
                 boot_img_sha256=sha256_bytes(output),
                 layout={"base_unsigned_bytes": base_size,
-                        "cert_boot_offset": base_size, "cert_boot_bytes": CERT_BYTES,
-                        "cert_generic_offset": base_size + CERT_BYTES,
-                        "cert_generic_bytes": CERT_BYTES,
+                        "cert_boot_offset": base_size, "cert_boot_bytes": cert_boot_size,
+                        "cert_generic_offset": base_size + cert_boot_size,
+                        "cert_generic_bytes": cert_generic_size,
                         "trailer_block_bytes": TRAILER_BLOCK,
                         "combined_before_footer_bytes": combined_size,
                         "footer_vbmeta_offset": combined_size,
-                        "footer_vbmeta_bytes": FOOTER_VBMETA_BYTES,
+                        "footer_vbmeta_bytes": footer_size,
                         "footer_offset": PARTITION_SIZE - 64,
                         "partition_bytes": PARTITION_SIZE},
                 signing_key="AOSP testkey_rsa4096 (public)",
