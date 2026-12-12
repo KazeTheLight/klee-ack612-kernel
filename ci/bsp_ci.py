@@ -65,10 +65,56 @@ DEFERRED_DEVICE_PATHS = [
     "drivers/misc/mediatek/performance/fpsgo_v3/mtk_fpsgo.ko",
 ]
 DEFER_MARKER = "# ack612 BSP milestone 1: scheduler modules deferred (docs/13-bsp-static-audit.md)"
+# Module lists defined in the donor mgk_64.bzl itself and consumed by
+# define_mgk (one list per variant). The loaded mgk_module_* lists from
+# mgk_modules.bzl are frozen across files and must never be mutated here;
+# the mgk_64_common_* lists are fresh `+` sums, so mutating them in this
+# file does not touch the loaded lists.
+MGK64_KLEAF_LISTS = [
+    "mgk_64_kleaf_modules",
+    "mgk_64_kleaf_eng_modules",
+    "mgk_64_kleaf_userdebug_modules",
+    "mgk_64_kleaf_user_modules",
+]
+MGK64_COMMON_LISTS = [
+    "mgk_64_common_modules",
+    "mgk_64_common_eng_modules",
+    "mgk_64_common_userdebug_modules",
+    "mgk_64_common_user_modules",
+]
+MGK64_DEVICE_LISTS = [
+    "mgk_64_device_modules",
+    "mgk_64_device_eng_modules",
+    "mgk_64_device_userdebug_modules",
+    "mgk_64_device_user_modules",
+]
+MGK64_ALL_LISTS = MGK64_KLEAF_LISTS + MGK64_COMMON_LISTS + MGK64_DEVICE_LISTS
+# Bump when the checkpoint layout (.repo/projects + .repo/project-objects)
+# or the key derivation changes; the key also hashes the manifest bytes.
+CACHE_KEY_VERSION = "1"
+BSP_MODES = ("graph", "build")
 
 
 def now():
     return datetime.now(timezone.utc).isoformat()
+
+
+def bsp_mode():
+    mode = os.environ.get("BSP_MODE", "build")
+    if mode not in BSP_MODES:
+        raise ValueError(f"Invalid BSP mode: {mode!r} (expected one of {BSP_MODES})")
+    return mode
+
+
+def cache_key():
+    # Exact key for the .repo checkpoint cache: derived only from the
+    # pinned manifest bytes, the pinned repo-tool revision, and the cache
+    # layout version, so any source-layout change misses the cache and
+    # repo sync (which always runs) repopulates it.
+    digest = hashlib.sha256()
+    digest.update(BSP_MANIFEST_PATH.read_bytes())
+    digest.update(f"\n{REPO_REVISION}\n{CACHE_KEY_VERSION}\n".encode("utf-8"))
+    return f"ack612-bsp-repo-v{CACHE_KEY_VERSION}-{digest.hexdigest()}"
 
 
 def load_json(path):
@@ -199,10 +245,25 @@ def patch_mgk_64_bzl(text):
     for label in DEFERRED_KLEAF_LABELS:
         if label not in text:
             raise ValueError(f"Deferred kleaf label not present in donor mgk_64.bzl: {label}")
+    for name in MGK64_ALL_LISTS:
+        if not re.search(rf"^{re.escape(name)}\s*=", text, re.MULTILINE):
+            raise ValueError(f"mgk_64.bzl module list not defined in donor file: {name}")
     # NOTE: top-level for/if statements and variable redeclaration are
     # illegal in Starlark .bzl files; deferral must live in a function
     # (like the donor get_overlay_modules_list) called at load time.
     # Caught by CI runs 48988964316 and 48990111902.
+    #
+    # Order matters (CI run 48993095636 failed in the graph phase):
+    # 1. Intra-list dedupe, preserve order, for every list define_mgk
+    #    consumes. The donor common lists are sums of the loaded
+    #    mgk_module_* base lists plus mgk_64_module_outs, and the ACK 6.12
+    #    base already carries modules the donor list adds again
+    #    (fs/pstore/pstore_blk.ko in mgk_64_common_eng_modules), so the
+    #    duplicates live inside a single list, not between device/common.
+    # 2. Scheduler deferral, removing every occurrence.
+    # 3. Cross dedupe of device lists against the matching common list.
+    # Mutation is in place (clear/extend, remove) on lists defined in this
+    # file; the loaded mgk_module_* lists are frozen and never touched.
     block = ["", DEFER_MARKER]
     block.append('_ack612_deferred_kleaf = [')
     for label in DEFERRED_KLEAF_LABELS:
@@ -212,13 +273,26 @@ def patch_mgk_64_bzl(text):
     for path in DEFERRED_DEVICE_PATHS:
         block.append(f'    "{path}",')
     block.append("]")
+    block.append("def _ack612_dedupe_lists():")
+    block.append("    for _lst in [")
+    for name in MGK64_ALL_LISTS:
+        block.append(f"        {name},")
+    block.append("    ]:")
+    block.append("        _seen = []")
+    block.append("        for _item in list(_lst):")
+    block.append("            if _item not in _seen:")
+    block.append("                _seen.append(_item)")
+    block.append("        _lst.clear()")
+    block.append("        _lst.extend(_seen)")
+    block.append("")
     block.append("def _ack612_defer_scheduler():")
-    block.append("    for _lst in [mgk_64_kleaf_modules, mgk_64_kleaf_eng_modules, mgk_64_kleaf_userdebug_modules, mgk_64_kleaf_user_modules]:")
+    block.append("    _ack612_dedupe_lists()")
+    block.append("    for _lst in [" + ", ".join(MGK64_KLEAF_LISTS) + "]:")
     block.append("        for _item in _ack612_deferred_kleaf:")
-    block.append("            if _item in _lst:")
+    block.append("            while _item in _lst:")
     block.append("                _lst.remove(_item)")
     block.append("    for _path in _ack612_deferred_device:")
-    block.append("        if _path in mgk_64_device_modules:")
+    block.append("        while _path in mgk_64_device_modules:")
     block.append("            mgk_64_device_modules.remove(_path)")
     block.append("    # Dedupe device lists against common lists: ACK 6.12 modules.bzl")
     block.append("    # already contains modules the donor device list carried for 6.6")
@@ -525,6 +599,7 @@ def preflight(root, evidence):
     if snapshot["disk_free_bytes"] < 10 * 1024**3:
         raise ValueError("Less than 10 GiB free after sync; stop before compilation")
     write_json(evidence / "build-environment.json", {
+        "mode": bsp_mode(),
         "target": BUILD_TARGET,
         "kernel_version_flag": "6.6 (legacy layout scaffolding via kernel-6.6 symlink; sources are ACK 6.12.97)",
         "defconfig_overlays": "klee.config",
@@ -535,8 +610,8 @@ def preflight(root, evidence):
     })
 
 
-def bazel_build_args(root):
-    return [
+def bazel_build_args(root, graph_only=False):
+    args = [
         "tools/bazel", f"--output_user_root={root / 'out_bazel'}",
         "--host_jvm_args=-Xmx3g", "build",
         "--config=stamp",
@@ -554,22 +629,46 @@ def bazel_build_args(root):
         "--//build/bazel_mgk_rules:kernel_version=6.6",
         BUILD_TARGET,
     ]
+    if graph_only:
+        # Graph-only validation: identical arguments plus --nobuild right
+        # after `build`, so filegroup/Kleaf graph errors surface without
+        # paying for a full compile.
+        args.insert(args.index("build") + 1, "--nobuild")
+    return args
 
 
-def build(root, evidence):
-    enforce_operation(root, evidence)
-    if not (evidence / "patch-report.json").is_file():
-        raise ValueError("Patch step must run before build")
+def _bazel_env(root):
     env = os.environ.copy()
     env["SOURCE_DATE_EPOCH"] = git(root / "kernel-6.6", "show", "-s", "--format=%ct", "HEAD")
     env["TMPDIR"] = str(root / "tmp")
     (root / "tmp").mkdir(exist_ok=True)
     env["BAZEL_DO_NOT_DETECT_CPP_TOOLCHAIN"] = "1"
-    run_logged(root, evidence, "build-command", bazel_build_args(root), env=env)
+    return env
+
+
+def build(root, evidence):
+    enforce_operation(root, evidence)
+    if bsp_mode() != "build":
+        raise ValueError("Build command refused in graph mode; use the graph command")
+    if not (evidence / "patch-report.json").is_file():
+        raise ValueError("Patch step must run before build")
+    run_logged(root, evidence, "build-command", bazel_build_args(root), env=_bazel_env(root))
+
+
+def graph(root, evidence):
+    enforce_operation(root, evidence)
+    if bsp_mode() != "graph":
+        raise ValueError("Graph command refused outside graph mode; set BSP_MODE=graph")
+    if not (evidence / "patch-report.json").is_file():
+        raise ValueError("Patch step must run before graph validation")
+    run_logged(root, evidence, "graph-command", bazel_build_args(root, graph_only=True),
+               env=_bazel_env(root))
 
 
 def collect(root, evidence):
     enforce_operation(root, evidence)
+    if bsp_mode() != "build":
+        raise ValueError("Nothing to collect in graph mode (no compilation ran)")
     if load_json(evidence / "build-command.json")["status"] != "success":
         raise ValueError("Build did not succeed; nothing to collect")
     source = root / "bazel-bin" / INSTALL_SUBPATH
@@ -596,9 +695,13 @@ def collect(root, evidence):
 
 def diagnostics(root, evidence):
     write_json(evidence / "host-final.json", resource_snapshot(root))
+    mode = bsp_mode()
+    milestone_names = ["policy", "bootstrap", "repo-init", "sync", "repo-sync", "patch",
+                       "preflight", mode]
+    if mode == "build":
+        milestone_names.append("collect")
     milestones = {}
-    for name in ("policy", "bootstrap", "repo-init", "sync", "repo-sync", "patch",
-                 "preflight", "build", "collect"):
+    for name in milestone_names:
         path = evidence / f"{name}.json"
         try:
             milestones[name] = load_json(path).get("status", "unknown") if path.exists() else "not-run"
@@ -607,7 +710,7 @@ def diagnostics(root, evidence):
     write_json(evidence / "milestones.json", milestones)
 
     error_lines = []
-    build_log = evidence / "build-command.log"
+    build_log = evidence / f"{mode}-command.log"
     if build_log.is_file():
         for line in build_log.read_text(errors="replace").splitlines():
             lowered = line.lower()
@@ -617,11 +720,12 @@ def diagnostics(root, evidence):
         f"matched error lines: {len(error_lines)}\n" + "\n".join(error_lines[:300]) + "\n",
         encoding="utf-8")
 
-    ko_note = "not-run"
+    ko_note = "not-run (graph mode: no compilation ran)" if mode == "graph" else "not-run"
     out_dir = root / "bazel-bin" / INSTALL_SUBPATH
     if out_dir.is_dir():
         ko_note = f"{sum(1 for _ in out_dir.rglob('*.ko'))} .ko files in install output"
-    summary = ["# ACK 6.12 BSP modules first attempt", "", "| Milestone | Status |", "| --- | --- |"]
+    summary = [f"# ACK 6.12 BSP modules first attempt (mode: {mode})", "",
+               "| Milestone | Status |", "| --- | --- |"]
     summary += [f"| {name} | {status} |" for name, status in milestones.items()]
     summary += ["", f"Build target: {BUILD_TARGET}",
                 f"Install output: {ko_note}",
@@ -630,7 +734,7 @@ def diagnostics(root, evidence):
                 "Layout scaffolding: ACK 6.12.97 at common, symlinked as kernel-6.6, with donor-era MGK pin;",
                 "scheduler modules deferred; DTB generation prohibited (dtb_files=[]).",
                 "A failed first attempt is expected to enumerate port errors per subsystem;",
-                "see error-summary.txt and build-command.log in this diagnostics artifact.",
+                f"see error-summary.txt and {mode}-command.log in this diagnostics artifact.",
                 "No device operations, image packaging, or partition writes were performed."]
     text = "\n".join(summary) + "\n"
     (evidence / "summary.md").write_text(text, encoding="utf-8")
@@ -640,16 +744,20 @@ def diagnostics(root, evidence):
 
 
 def result(root, evidence):
-    record = load_json(evidence / "build-command.json")
-    print(f"BSP build status: {record.get('status')} (see diagnostics artifact)")
+    mode = bsp_mode()
+    record = load_json(evidence / f"{mode}-command.json")
+    print(f"BSP {mode} status: {record.get('status')} (see diagnostics artifact)")
     return 0 if record.get("status") == "success" else 1
 
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("command", choices=("validate", "policy", "bootstrap", "sync", "patch",
-                                            "preflight", "build", "collect", "diagnostics", "result"))
+    parser.add_argument("command", choices=("validate", "cache-key", "policy", "bootstrap", "sync", "patch",
+                                            "preflight", "build", "graph", "collect", "diagnostics", "result"))
     args = parser.parse_args()
+    if args.command == "cache-key":
+        print(cache_key())
+        return
     if args.command == "diagnostics":
         root, evidence = ci_paths()
         diagnostics(root, evidence)

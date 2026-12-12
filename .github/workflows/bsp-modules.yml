@@ -2,6 +2,15 @@ name: ACK 6.12 klee BSP modules (first attempt)
 
 on:
   workflow_dispatch:
+    inputs:
+      mode:
+        description: "graph = Bazel --nobuild validation only (fast); build = full compile"
+        required: true
+        default: graph
+        type: choice
+        options:
+          - graph
+          - build
 
 permissions:
   contents: read
@@ -23,8 +32,10 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Select isolated BSP workspace
-        run: printf 'KERNEL_ROOT=%s/ack612-bsp\n' "$RUNNER_TEMP" >> "$GITHUB_ENV"
+      - name: Select isolated BSP workspace and mode
+        run: |
+          printf 'KERNEL_ROOT=%s/ack612-bsp\n' "$RUNNER_TEMP" >> "$GITHUB_ENV"
+          printf 'BSP_MODE=%s\n' "${{ inputs.mode }}" >> "$GITHUB_ENV"
 
       - name: Test helpers and validate BSP manifest
         run: |
@@ -42,8 +53,35 @@ jobs:
       - name: Initialize pinned Repo and BSP manifest
         run: python3 ci/bsp_ci.py bootstrap
 
+      - name: Compute source checkpoint key
+        id: bsp-cache-key
+        run: echo "key=$(python3 ci/bsp_ci.py cache-key)" >> "$GITHUB_OUTPUT"
+
+      # Checkpoint is only the Repo object store and project metadata.
+      # It never replaces `repo sync` or the HEAD revision gate in
+      # preflight; a cache miss simply means a full sync.
+      - name: Restore Repo source checkpoint
+        id: repo-cache-restore
+        uses: actions/cache/restore@5a3ec84eff668545956fd18022155c47e93e2684  # v4.2.3
+        with:
+          path: |
+            ${{ env.KERNEL_ROOT }}/.repo/project-objects
+            ${{ env.KERNEL_ROOT }}/.repo/projects
+          key: ${{ steps.bsp-cache-key.outputs.key }}
+
       - name: Sync immutable ACK and donor sources
+        id: sync
         run: python3 ci/bsp_ci.py sync
+
+      - name: Save Repo source checkpoint
+        if: ${{ success() && steps.sync.outcome == 'success' && steps.repo-cache-restore.outputs.cache-hit != 'true' }}
+        continue-on-error: true
+        uses: actions/cache/save@5a3ec84eff668545956fd18022155c47e93e2684  # v4.2.3
+        with:
+          path: |
+            ${{ env.KERNEL_ROOT }}/.repo/project-objects
+            ${{ env.KERNEL_ROOT }}/.repo/projects
+          key: ${{ steps.bsp-cache-key.outputs.key }}
 
       - name: Apply BSP build-graph patches (no DTB generation)
         run: python3 ci/bsp_ci.py patch
@@ -51,7 +89,14 @@ jobs:
       - name: Gate revisions, patches, and toolchains
         run: python3 ci/bsp_ci.py preflight
 
+      - name: Validate BSP build graph without compiling (Bazel --nobuild)
+        if: ${{ inputs.mode == 'graph' }}
+        id: graph
+        continue-on-error: true
+        run: python3 ci/bsp_ci.py graph
+
       - name: Build klee customer modules (first attempt)
+        if: ${{ inputs.mode == 'build' }}
         id: build
         continue-on-error: true
         run: python3 ci/bsp_ci.py build

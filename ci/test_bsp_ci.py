@@ -1,4 +1,6 @@
+import contextlib
 import copy
+import io
 import os
 from pathlib import Path
 import sys
@@ -46,6 +48,36 @@ mgk_64_device_user_modules = []
 mgk_64_common_modules = ["fs/pstore/pstore_blk.ko"]
 mgk_64_common_eng_modules = []
 mgk_64_common_userdebug_modules = []
+mgk_64_common_user_modules = []
+'''
+
+MGK64_BEHAVIOR_FIXTURE = '''mgk_64_kleaf_modules = [
+    "//vendor/mediatek/kernel_modules/sched_cus:sched_cus",
+    "//vendor/mediatek/kernel_modules/connectivity/conninfra:conninfra",
+    "//vendor/mediatek/kernel_modules/sched_cus:sched_cus",
+    "//vendor/mediatek/kernel_modules/task_turbo_cus:task_turbo_cus",
+    "//vendor/mediatek/kernel_modules/sched_int:sched_int",
+    "//vendor/mediatek/kernel_modules/task_turbo_int:task_turbo_int",
+    "//vendor/mediatek/kernel_modules/fpsgo_cus:fpsgo_cus",
+    "//vendor/mediatek/kernel_modules/fpsgo_int:fpsgo_int",
+]
+mgk_64_kleaf_eng_modules = ["eng:eng", "eng:eng", "other:other"]
+mgk_64_kleaf_userdebug_modules = ["ud:ud", "ud:ud"]
+mgk_64_kleaf_user_modules = []
+mgk_64_device_modules = [
+    "drivers/misc/mediatek/task_turbo/task_turbo.ko",
+    "x.ko",
+    "fs/pstore/pstore_blk.ko",
+    "x.ko",
+    "drivers/misc/mediatek/performance/fpsgo_v3/mtk_fpsgo.ko",
+    "y.ko",
+]
+mgk_64_device_eng_modules = ["b.ko", "e.ko", "e.ko"]
+mgk_64_device_userdebug_modules = ["d.ko", "f.ko"]
+mgk_64_device_user_modules = ["g.ko", "g.ko"]
+mgk_64_common_modules = ["fs/pstore/pstore_blk.ko", "a.ko", "fs/pstore/pstore_blk.ko"]
+mgk_64_common_eng_modules = ["b.ko", "fs/pstore/pstore_blk.ko", "b.ko", "c.ko"]
+mgk_64_common_userdebug_modules = ["d.ko", "d.ko"]
 mgk_64_common_user_modules = []
 '''
 
@@ -106,11 +138,53 @@ class PatchTests(unittest.TestCase):
             self.assertIn(label, result)
         self.assertIn('"drivers/misc/mediatek/task_turbo/task_turbo.ko"', result)
         self.assertIn("def _ack612_defer_scheduler():", result)
+        self.assertIn("def _ack612_dedupe_lists():", result)
+        self.assertIn("_lst.clear()", result)
+        self.assertIn("_lst.extend(_seen)", result)
+        self.assertIn("while _item in _lst:", result)
         self.assertIn("_lst.remove(_item)", result)
+        self.assertIn("while _path in mgk_64_device_modules:", result)
         self.assertIn("mgk_64_device_modules.remove(_path)", result)
         self.assertIn("if _item in _common:", result)
         self.assertIn("_device.remove(_item)", result)
+        for name in ci.MGK64_ALL_LISTS:
+            # Every deduped list must be referenced by the generated block.
+            self.assertIn(name, result)
         self.assertTrue(result.rstrip().endswith("_ack612_defer_scheduler()"))
+
+    def test_mgk64_patch_behavior_exec(self):
+        # The generated Starlark subset is valid Python, so exec the whole
+        # patched fixture and assert the final lists, not just substrings:
+        # intra-list duplicates gone (order preserved), every scheduler
+        # occurrence gone, device-vs-common overlap removed from device.
+        namespace = {}
+        exec(ci.patch_mgk_64_bzl(MGK64_BEHAVIOR_FIXTURE), namespace)
+        self.assertEqual(namespace["mgk_64_kleaf_modules"],
+                         ["//vendor/mediatek/kernel_modules/connectivity/conninfra:conninfra"])
+        self.assertEqual(namespace["mgk_64_kleaf_eng_modules"], ["eng:eng", "other:other"])
+        self.assertEqual(namespace["mgk_64_kleaf_userdebug_modules"], ["ud:ud"])
+        self.assertEqual(namespace["mgk_64_kleaf_user_modules"], [])
+        self.assertEqual(namespace["mgk_64_common_modules"],
+                         ["fs/pstore/pstore_blk.ko", "a.ko"])
+        self.assertEqual(namespace["mgk_64_common_eng_modules"],
+                         ["b.ko", "fs/pstore/pstore_blk.ko", "c.ko"])
+        self.assertEqual(namespace["mgk_64_common_userdebug_modules"], ["d.ko"])
+        self.assertEqual(namespace["mgk_64_common_user_modules"], [])
+        self.assertEqual(namespace["mgk_64_device_modules"], ["x.ko", "y.ko"])
+        self.assertEqual(namespace["mgk_64_device_eng_modules"], ["e.ko"])
+        self.assertEqual(namespace["mgk_64_device_userdebug_modules"], ["f.ko"])
+        self.assertEqual(namespace["mgk_64_device_user_modules"], ["g.ko"])
+        for name in ci.MGK64_ALL_LISTS:
+            values = namespace[name]
+            self.assertEqual(len(values), len(set(values)), name)
+        for label in ci.DEFERRED_KLEAF_LABELS:
+            for name in ci.MGK64_KLEAF_LISTS:
+                self.assertNotIn(label, namespace[name])
+
+    def test_mgk64_patch_missing_list_rejected(self):
+        broken = MGK64_FIXTURE.replace("mgk_64_common_user_modules = []\n", "")
+        with self.assertRaisesRegex(ValueError, "module list not defined"):
+            ci.patch_mgk_64_bzl(broken)
 
     def test_mgk64_patch_twice_rejected(self):
         once = ci.patch_mgk_64_bzl(MGK64_FIXTURE)
@@ -143,6 +217,88 @@ class PatchTests(unittest.TestCase):
         out_root_idx = [i for i, a in enumerate(args) if a.startswith("--output_user_root=")]
         self.assertEqual(len(out_root_idx), 1)
         self.assertLess(out_root_idx[0], args.index("build"))
+
+
+class ModeAndCacheTests(unittest.TestCase):
+    def test_graph_args_are_build_args_plus_nobuild(self):
+        root = Path("/ci/ws")
+        build_args = ci.bazel_build_args(root)
+        graph_args = ci.bazel_build_args(root, graph_only=True)
+        index = build_args.index("build")
+        self.assertEqual(graph_args, build_args[:index + 1] + ["--nobuild"] + build_args[index + 1:])
+        self.assertNotIn("--nobuild", build_args)
+        self.assertEqual(graph_args[-1], ci.BUILD_TARGET)
+
+    def test_bsp_mode_default_graph_and_invalid(self):
+        with patch.dict(os.environ, {}, clear=True):
+            self.assertEqual(ci.bsp_mode(), "build")
+        with patch.dict(os.environ, {"BSP_MODE": "graph"}, clear=True):
+            self.assertEqual(ci.bsp_mode(), "graph")
+        with patch.dict(os.environ, {"BSP_MODE": "compile"}, clear=True):
+            with self.assertRaisesRegex(ValueError, "Invalid BSP mode"):
+                ci.bsp_mode()
+
+    def test_cache_key_shape_stability_and_sensitivity(self):
+        key = ci.cache_key()
+        self.assertTrue(key.startswith(f"ack612-bsp-repo-v{ci.CACHE_KEY_VERSION}-"))
+        self.assertEqual(len(key.rsplit("-", 1)[1]), 64)
+        self.assertEqual(key, ci.cache_key())
+        with patch.object(ci, "REPO_REVISION", "0" * 40):
+            self.assertNotEqual(key, ci.cache_key())
+        with tempfile.TemporaryDirectory() as directory:
+            fake = Path(directory) / "bsp-manifest.xml"
+            fake.write_bytes(b"<manifest/>")
+            with patch.object(ci, "BSP_MANIFEST_PATH", fake):
+                self.assertNotEqual(key, ci.cache_key())
+
+    def test_cache_key_command_prints_key_without_ci_env(self):
+        output = io.StringIO()
+        with patch.dict(os.environ, {}, clear=True), \
+             patch.object(sys, "argv", ["bsp_ci.py", "cache-key"]), \
+             contextlib.redirect_stdout(output):
+            ci.main()
+        self.assertEqual(output.getvalue().strip(), ci.cache_key())
+
+    def test_graph_diagnostics_and_result_are_mode_aware(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory) / "ws"
+            evidence = Path(directory) / "evidence"
+            root.mkdir()
+            evidence.mkdir()
+            ci.write_json(evidence / "graph.json", {"status": "success"})
+            ci.write_json(evidence / "graph-command.json", {"status": "success"})
+            (evidence / "graph-command.log").write_text("ERROR: graph failed\nok\n")
+            with patch.dict(os.environ, {"BSP_MODE": "graph"}, clear=True):
+                ci.diagnostics(root, evidence)
+                milestones = ci.load_json(evidence / "milestones.json")
+                self.assertEqual(milestones["graph"], "success")
+                self.assertNotIn("build", milestones)
+                self.assertNotIn("collect", milestones)
+                summary = (evidence / "summary.md").read_text(encoding="utf-8")
+                self.assertIn("mode: graph", summary)
+                self.assertIn("graph-command.log", summary)
+                self.assertIn("graph failed", (evidence / "error-summary.txt").read_text())
+                self.assertEqual(ci.result(None, evidence), 0)
+                ci.write_json(evidence / "graph-command.json", {"status": "failed"})
+                self.assertEqual(ci.result(None, evidence), 1)
+
+    def test_build_diagnostics_stay_build_shaped(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory) / "ws"
+            evidence = Path(directory) / "evidence"
+            root.mkdir()
+            evidence.mkdir()
+            ci.write_json(evidence / "build.json", {"status": "success"})
+            ci.write_json(evidence / "collect.json", {"status": "success"})
+            ci.write_json(evidence / "build-command.json", {"status": "success"})
+            (evidence / "build-command.log").write_text("all good\n")
+            with patch.dict(os.environ, {}, clear=True):
+                ci.diagnostics(root, evidence)
+                milestones = ci.load_json(evidence / "milestones.json")
+                self.assertEqual(milestones["build"], "success")
+                self.assertEqual(milestones["collect"], "success")
+                self.assertNotIn("graph", milestones)
+                self.assertEqual(ci.result(None, evidence), 0)
 
 
 class PolicyTests(unittest.TestCase):
@@ -196,6 +352,38 @@ class WorkflowTests(unittest.TestCase):
         self.assertIn("contents: read", workflow)
         self.assertNotIn("contents: write", workflow)
         self.assertLess(workflow.index("Upload diagnostics"), workflow.index("bsp_ci.py result"))
+
+    def test_workflow_graph_mode_and_checkpoint_cache(self):
+        workflow = (ci.CHECKOUT / ".github/workflows/bsp-modules.yml").read_text()
+        # Dispatch mode input, defaulting to the fast graph validation.
+        self.assertIn("mode:", workflow)
+        self.assertIn("default: graph", workflow)
+        self.assertIn("${{ inputs.mode }}", workflow)
+        self.assertIn("BSP_MODE=%s", workflow)
+        self.assertIn("inputs.mode == 'graph'", workflow)
+        self.assertIn("inputs.mode == 'build'", workflow)
+        self.assertLess(workflow.index("bsp_ci.py graph"), workflow.index("bsp_ci.py build"))
+        # Collect/upload stay gated on the real build step outcome.
+        self.assertIn("steps.build.outcome == 'success'", workflow)
+        # Checkpoint: exact helper key, restore after bootstrap and before
+        # sync, save after a successful sync, both paths exactly twice
+        # (restore + save), pinned action, no prefix fallback keys.
+        pin = "actions/cache/restore@5a3ec84eff668545956fd18022155c47e93e2684"
+        save_pin = "actions/cache/save@5a3ec84eff668545956fd18022155c47e93e2684"
+        self.assertIn(pin, workflow)
+        self.assertIn(save_pin, workflow)
+        self.assertIn("bsp_ci.py cache-key", workflow)
+        self.assertIn("steps.bsp-cache-key.outputs.key", workflow)
+        self.assertNotIn("restore-keys", workflow)
+        self.assertLess(workflow.index("bsp_ci.py bootstrap"), workflow.index(pin))
+        self.assertLess(workflow.index(pin), workflow.index("bsp_ci.py sync"))
+        self.assertLess(workflow.index("bsp_ci.py sync"), workflow.index(save_pin))
+        self.assertLess(workflow.index(save_pin), workflow.index("bsp_ci.py patch"))
+        self.assertIn("steps.sync.outcome == 'success'", workflow)
+        self.assertEqual(workflow.count(".repo/project-objects"), 2)
+        self.assertEqual(workflow.count(".repo/projects"), 2)
+        self.assertNotIn("out_bazel", workflow)
+        self.assertNotIn("bazel-bin", workflow)
 
 
 if __name__ == "__main__":
