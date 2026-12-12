@@ -200,11 +200,11 @@ def patch_mgk_64_bzl(text):
     # NOTE: top-level for/if statements are illegal in Starlark .bzl files;
     # filtering must use comprehensions (caught by CI run 48988964316).
     block = ["", DEFER_MARKER]
-    block.append("_ack612_deferred_kleaf = ["]
+    block.append("_ack612_deferred_kleaf = [" + "]")
     for label in DEFERRED_KLEAF_LABELS:
         block.append(f'    "{label}",')
     block.append("]")
-    block.append("_ack612_deferred_device = ["]
+    block.append("_ack612_deferred_device = [" + "]")
     for path in DEFERRED_DEVICE_PATHS:
         block.append(f'    "{path}",')
     block.append("]")
