@@ -197,22 +197,29 @@ def patch_mgk_64_bzl(text):
     for label in DEFERRED_KLEAF_LABELS:
         if label not in text:
             raise ValueError(f"Deferred kleaf label not present in donor mgk_64.bzl: {label}")
-    # NOTE: top-level for/if statements are illegal in Starlark .bzl files;
-    # filtering must use comprehensions (caught by CI run 48988964316).
+    # NOTE: top-level for/if statements and variable redeclaration are
+    # illegal in Starlark .bzl files; deferral must live in a function
+    # (like the donor get_overlay_modules_list) called at load time.
+    # Caught by CI runs 48988964316 and 48990111902.
     block = ["", DEFER_MARKER]
-    block.append("_ack612_deferred_kleaf = [" + "]")
+    block.append('_ack612_deferred_kleaf = [')
     for label in DEFERRED_KLEAF_LABELS:
         block.append(f'    "{label}",')
     block.append("]")
-    block.append("_ack612_deferred_device = [" + "]")
+    block.append('_ack612_deferred_device = [')
     for path in DEFERRED_DEVICE_PATHS:
         block.append(f'    "{path}",')
     block.append("]")
-    block.append("mgk_64_kleaf_modules = [x for x in mgk_64_kleaf_modules if x not in _ack612_deferred_kleaf]")
-    block.append("mgk_64_kleaf_eng_modules = [x for x in mgk_64_kleaf_eng_modules if x not in _ack612_deferred_kleaf]")
-    block.append("mgk_64_kleaf_userdebug_modules = [x for x in mgk_64_kleaf_userdebug_modules if x not in _ack612_deferred_kleaf]")
-    block.append("mgk_64_kleaf_user_modules = [x for x in mgk_64_kleaf_user_modules if x not in _ack612_deferred_kleaf]")
-    block.append("mgk_64_device_modules = [x for x in mgk_64_device_modules if x not in _ack612_deferred_device]")
+    block.append("def _ack612_defer_scheduler():")
+    block.append("    for _lst in [mgk_64_kleaf_modules, mgk_64_kleaf_eng_modules, mgk_64_kleaf_userdebug_modules, mgk_64_kleaf_user_modules]:")
+    block.append("        for _item in _ack612_deferred_kleaf:")
+    block.append("            if _item in _lst:")
+    block.append("                _lst.remove(_item)")
+    block.append("    for _path in _ack612_deferred_device:")
+    block.append("        if _path in mgk_64_device_modules:")
+    block.append("            mgk_64_device_modules.remove(_path)")
+    block.append("")
+    block.append("_ack612_defer_scheduler()")
     block.append("")
     return text + "\n".join(block)
 
