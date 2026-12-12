@@ -28,7 +28,7 @@
   <project path="external/toybox" name="platform/external/toybox" revision="0696100f220f78a264e49933bfaf05c7c54873d5" remote="aosp" clone-depth="1" />
   <project path="external/zlib" name="platform/external/zlib" revision="0664e5ce6422f79bfedf299477f19c6f532cdc3d" remote="aosp" clone-depth="1" />
   <project path="external/zopfli" name="platform/external/zopfli" revision="610a2d4f13c64608d21b083177838368c9fcb1cc" remote="aosp" clone-depth="1" />
-  <project path="kernel-6.6" name="kernel/common" revision="8c858c091ead4fcade4e3b5f072d6e791484e802" remote="aosp" clone-depth="1" />
+  <project path="common" name="kernel/common" revision="8c858c091ead4fcade4e3b5f072d6e791484e802" remote="aosp" clone-depth="1" />
   <project path="kernel_device_modules-6.6" name="xiaomi-klee-devs/android_kernel_device_modules" revision="c9d7eb836b5d8b268100244570eeea67e2f63060" remote="xiaomi" clone-depth="1" />
   <project path="prebuilts/build-tools" name="platform/prebuilts/build-tools" revision="574765b494f226284968a8d156437e4c932aad61" remote="aosp" clone-depth="1" />
   <project path="prebuilts/clang-tools" name="platform/prebuilts/clang-tools" revision="c03d5bc912878cdcbdc38fcb003e94116b978956" remote="aosp" clone-depth="1" />

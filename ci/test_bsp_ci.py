@@ -56,6 +56,8 @@ class ManifestTests(unittest.TestCase):
     def test_bsp_manifest_matches_expected_pins(self):
         projects = ci.validate_manifest(ci.BSP_MANIFEST_PATH.read_bytes())
         self.assertEqual(len(projects), 32)
+        self.assertIn("common", projects)
+        self.assertNotIn("kernel-6.6", projects)
         for path, revision in ci.EXPECTED_PINS.items():
             self.assertEqual(projects[path]["revision"], revision)
 

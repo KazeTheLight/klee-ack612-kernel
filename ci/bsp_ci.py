@@ -30,7 +30,7 @@ REPO_HASH = "34adaa763e3e87cee4d19f426d77163e21c96e6a9aa2fd74b83b1854162b33c3"
 # the 6.6 layout names. This is first-attempt scaffolding; the true 6.12
 # MGK API migration is a later milestone (see docs/13-bsp-static-audit.md).
 EXPECTED_PINS = {
-    "kernel-6.6": "8c858c091ead4fcade4e3b5f072d6e791484e802",
+    "common": "8c858c091ead4fcade4e3b5f072d6e791484e802",
     "build/kernel": "49c23544dbfb75daa8adef329cb0d01b84d2a6ab",
     "kernel_device_modules-6.6": "c9d7eb836b5d8b268100244570eeea67e2f63060",
     "vendor/mediatek/kernel_modules": "9b1ddaa363f6d07a76e76dc30420d92ba45a581d",
@@ -136,12 +136,14 @@ def validate_manifest(body):
     for path, info in projects.items():
         if not re.fullmatch(r"[0-9a-f]{40}", info["revision"]):
             raise ValueError(f"Unpinned project: {path}")
-    # Non-donor projects must match the proven baseline lock revisions
-    # (common is remapped to the legacy kernel-6.6 path).
+    # Non-donor projects must match the proven baseline lock revisions.
+    # ACK sources live at the native "common" path (Kleaf toolchain reads
+    # //common:build.config.constants); patch() links kernel-6.6 -> common
+    # for the donor-era MGK layout.
     lock = load_json(BASELINE_LOCK_PATH)
     baseline = {item["path"]: item["revision"] for item in lock["projects"]}
     for path, info in projects.items():
-        baseline_path = "common" if path == "kernel-6.6" else path
+        baseline_path = path
         if baseline_path in baseline and baseline[baseline_path] != info["revision"]:
             raise ValueError(f"BSP manifest diverges from baseline lock at {path}")
     required_links = [
@@ -350,7 +352,7 @@ def bootstrap(root, evidence):
         "scope": approved["scope"], "ci_revision": revision,
         "run_id": os.environ.get("GITHUB_RUN_ID"), "run_attempt": os.environ.get("GITHUB_RUN_ATTEMPT"),
         "build_policy": approved,
-        "layout_note": "ACK 6.12.97 sources at legacy kernel-6.6 path; donor-era MGK pin",
+        "layout_note": "ACK 6.12.97 at common, symlinked as kernel-6.6 for donor-era MGK pin",
         "device_operations": "none", "dtb_generation": "prohibited",
     })
     launcher = evidence / "repo"
@@ -377,6 +379,16 @@ def patch(root, evidence):
     enforce_operation(root, evidence)
     device = root / "kernel_device_modules-6.6"
     report = {"files": {}}
+
+    # Legacy layout link: donor/MGK-era rules address the kernel as
+    # //kernel-6.6:* while Kleaf reads //common:build.config.constants.
+    common_link = root / "kernel-6.6"
+    common_target = root / "common"
+    if common_link.is_symlink() or common_link.exists():
+        if not common_link.is_symlink() or common_link.resolve() != common_target.resolve():
+            raise ValueError("kernel-6.6 exists but is not a symlink to this workspace common tree")
+    else:
+        common_link.symlink_to("common", target_is_directory=True)
 
     def transform(relpath, func):
         path = root / relpath
@@ -502,7 +514,7 @@ def preflight(root, evidence):
         raise ValueError("Less than 10 GiB free after sync; stop before compilation")
     write_json(evidence / "build-environment.json", {
         "target": BUILD_TARGET,
-        "kernel_version_flag": "6.6 (legacy layout scaffolding; sources are ACK 6.12.97)",
+        "kernel_version_flag": "6.6 (legacy layout scaffolding via kernel-6.6 symlink; sources are ACK 6.12.97)",
         "defconfig_overlays": "klee.config",
         "support_platform": "mt6899",
         "scheduler_modules": "deferred",
@@ -603,7 +615,7 @@ def diagnostics(root, evidence):
                 f"Install output: {ko_note}",
                 f"Error summary lines: {len(error_lines)} (see error-summary.txt)",
                 "",
-                "Layout scaffolding: ACK 6.12.97 sources at legacy kernel-6.6 path with donor-era MGK pin;",
+                "Layout scaffolding: ACK 6.12.97 at common, symlinked as kernel-6.6, with donor-era MGK pin;",
                 "scheduler modules deferred; DTB generation prohibited (dtb_files=[]).",
                 "A failed first attempt is expected to enumerate port errors per subsystem;",
                 "see error-summary.txt and build-command.log in this diagnostics artifact.",
