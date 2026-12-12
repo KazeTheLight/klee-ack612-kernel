@@ -99,6 +99,19 @@ MGK64_PLATFORM_DICTS = [
     "mgk_64_platform_device_userdebug_modules",
     "mgk_64_platform_device_user_modules",
 ]
+# ACK 6.12 builds these from the common kernel source, but the 6.6-era donor
+# module_outs lists never declared them. Kleaf's modules_install check fails
+# with "built but not copied" until they are listed as kernel_build outs
+# (CI run 49002419604, error-summary.txt). Declaring them in the common lists
+# also lets the existing cross-dedupe drop the donor device declaration of
+# mtk-socinfo.ko, so one .ko is not claimed by both outputs.
+ACK612_EXTRA_MODULE_OUTS = [
+    "drivers/firmware/arm_ffa/ffa-core.ko",
+    "drivers/misc/rpmb-core.ko",
+    "block/bfq.ko",
+    "drivers/soc/mediatek/mtk-socinfo.ko",
+    "drivers/mmc/core/mmc_block.ko",
+]
 # Bump when the checkpoint layout (.repo/projects + .repo/project-objects),
 # the key derivation, or the bootstrap/sync flags change. The flag set is
 # NOT covered by the manifest hash in the key, so this version is the only
@@ -338,6 +351,19 @@ def patch_mgk_64_bzl(text):
     block.append("            if _item in _common:")
     block.append("                _device.remove(_item)")
     block.append("")
+    # Must run before deferral: the cross-dedupe then removes the donor device
+    # declaration of mtk-socinfo.ko once it becomes a kernel_build module_out.
+    block.append("_ack612_extra_module_outs = [")
+    for path in ACK612_EXTRA_MODULE_OUTS:
+        block.append(f'    "{path}",')
+    block.append("]")
+    block.append("def _ack612_add_kernel_module_outs():")
+    block.append("    for _lst in [" + ", ".join(MGK64_COMMON_LISTS) + "]:")
+    block.append("        for _path in _ack612_extra_module_outs:")
+    block.append("            if _path not in _lst:")
+    block.append("                _lst.append(_path)")
+    block.append("")
+    block.append("_ack612_add_kernel_module_outs()")
     block.append("_ack612_defer_scheduler()")
     block.append("")
     return text + "\n".join(block)
@@ -685,10 +711,12 @@ def patch(root, evidence):
         "common --incompatible_disallow_empty_glob=false\n", encoding="utf-8")
     report["deferred_kleaf_labels"] = DEFERRED_KLEAF_LABELS
     report["deferred_device_paths"] = DEFERRED_DEVICE_PATHS
+    report["ack612_extra_module_outs"] = ACK612_EXTRA_MODULE_OUTS
     report["layout"] = "ACK 6.12.97 at kernel-6.6 path; donor-era MGK pin 4ee34fc0; kernel_version flag 6.6"
     write_json(evidence / "patch-report.json", report)
     print("Workspace patch applied: symbol_list=None, dtb_files=[], ack_headers, mgk_info, "
-          "mgk_internal/mgk_ko local repos, scheduler deferrals, dtbs goal removed")
+          "mgk_internal/mgk_ko local repos, scheduler deferrals, ACK 6.12 module_outs, "
+          "dtbs goal removed")
 
 
 def verify_sources(root, evidence, name):

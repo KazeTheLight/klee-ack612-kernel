@@ -95,6 +95,13 @@ mgk_64_platform_device_userdebug_modules = {}
 mgk_64_platform_device_user_modules = {}
 '''
 
+# Donor-shaped fixture with the one ACK 6.12 module that the donor also
+# declares as a device module, so the cross-dedupe can be asserted.
+MGK64_MODULE_OUTS_FIXTURE = MGK64_FIXTURE.replace(
+    '    "fs/pstore/pstore_blk.ko",\n]',
+    '    "fs/pstore/pstore_blk.ko",\n    "drivers/soc/mediatek/mtk-socinfo.ko",\n]',
+)
+
 BUILD_CONFIG_FIXTURE = '''DEVICE_MODULES_DIR="kernel_device_modules-6.6"
 MAKE_GOALS="$MAKE_GOALS
 modules
@@ -187,11 +194,13 @@ class PatchTests(unittest.TestCase):
         self.assertEqual(namespace["mgk_64_kleaf_userdebug_modules"], ["ud:ud"])
         self.assertEqual(namespace["mgk_64_kleaf_user_modules"], [])
         self.assertEqual(namespace["mgk_64_common_modules"],
-                         ["fs/pstore/pstore_blk.ko", "a.ko"])
+                         ["fs/pstore/pstore_blk.ko", "a.ko"] + ci.ACK612_EXTRA_MODULE_OUTS)
         self.assertEqual(namespace["mgk_64_common_eng_modules"],
-                         ["b.ko", "fs/pstore/pstore_blk.ko", "c.ko"])
-        self.assertEqual(namespace["mgk_64_common_userdebug_modules"], ["d.ko"])
-        self.assertEqual(namespace["mgk_64_common_user_modules"], [])
+                         ["b.ko", "fs/pstore/pstore_blk.ko", "c.ko"] + ci.ACK612_EXTRA_MODULE_OUTS)
+        self.assertEqual(namespace["mgk_64_common_userdebug_modules"],
+                         ["d.ko"] + ci.ACK612_EXTRA_MODULE_OUTS)
+        self.assertEqual(namespace["mgk_64_common_user_modules"],
+                         list(ci.ACK612_EXTRA_MODULE_OUTS))
         self.assertEqual(namespace["mgk_64_device_modules"], ["x.ko", "y.ko"])
         self.assertEqual(namespace["mgk_64_device_eng_modules"], ["e.ko"])
         self.assertEqual(namespace["mgk_64_device_userdebug_modules"], ["f.ko"])
@@ -213,6 +222,23 @@ class PatchTests(unittest.TestCase):
         for label in ci.DEFERRED_KLEAF_LABELS:
             for name in ci.MGK64_KLEAF_LISTS:
                 self.assertNotIn(label, namespace[name])
+
+    def test_mgk64_patch_declares_ack612_kernel_module_outs(self):
+        # CI run 49002419604: Kleaf built 5 modules that the 6.6-era donor
+        # module_outs never listed and failed with "built but not copied".
+        # Exec the patched Starlark subset and assert the final lists.
+        namespace = {}
+        exec(ci.patch_mgk_64_bzl(MGK64_MODULE_OUTS_FIXTURE), namespace)
+        for name in ci.MGK64_COMMON_LISTS:
+            for path in ci.ACK612_EXTRA_MODULE_OUTS:
+                self.assertIn(path, namespace[name], name)
+            self.assertEqual(len(namespace[name]), len(set(namespace[name])), name)
+        # mtk-socinfo.ko is also a donor device module; the cross-dedupe must
+        # drop the device claim so the same .ko is not built twice.
+        self.assertNotIn("drivers/soc/mediatek/mtk-socinfo.ko",
+                         namespace["mgk_64_device_modules"])
+        # No Starlark-illegal construct was introduced.
+        self.assertNotIn("while ", ci.patch_mgk_64_bzl(MGK64_MODULE_OUTS_FIXTURE))
 
     def test_mgk64_patch_missing_list_rejected(self):
         broken = MGK64_FIXTURE.replace("mgk_64_common_user_modules = []\n", "")
@@ -374,6 +400,28 @@ class ModeAndCacheTests(unittest.TestCase):
             with patch.dict(os.environ, {"BSP_MODE": "graph"}, clear=True):
                 self.assertEqual(ci.result(None, evidence), 1)
 
+    def test_result_command_cli_exit_zero_on_successful_build(self):
+        # Separate rc=0 test: a genuinely successful build must make the
+        # status helper exit cleanly; a failed one must still exit rc=1.
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            evidence = root / "ci-evidence-bsp"
+            evidence.mkdir()
+            ci.write_json(evidence / "build-command.json", {"status": "success"})
+            env = {"GITHUB_ACTIONS": "true", "GITHUB_REPOSITORY": ci.REPOSITORY,
+                   "RUNNER_TEMP": str(root), "BSP_MODE": "build"}
+            with patch.dict(os.environ, env, clear=True), \
+                 patch.object(ci.platform, "system", return_value="Linux"), \
+                 patch.object(ci, "CHECKOUT", root), \
+                 patch.object(sys, "argv", ["bsp_ci.py", "result"]), \
+                 contextlib.redirect_stdout(io.StringIO()) as output:
+                with self.assertRaises(SystemExit) as caught:
+                    ci.main()
+                self.assertEqual(caught.exception.code, 0)
+                self.assertIn("BSP build status: success", output.getvalue())
+                ci.write_json(evidence / "build-command.json", {"status": "failed"})
+                self.assertEqual(ci.result(None, evidence), 1)
+
     def test_build_diagnostics_stay_build_shaped(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory) / "ws"
@@ -444,6 +492,18 @@ class WorkflowTests(unittest.TestCase):
         self.assertIn("contents: read", workflow)
         self.assertNotIn("contents: write", workflow)
         self.assertLess(workflow.index("Upload diagnostics"), workflow.index("bsp_ci.py result"))
+
+    def test_collect_and_upload_gated_on_build_outcome_not_conclusion(self):
+        # continue-on-error makes the build step show green in the UI while
+        # steps.build.outcome stays 'failure'. Collect and upload must key off
+        # the real outcome, and the final result step reports the failure.
+        workflow = (ci.CHECKOUT / ".github/workflows/bsp-modules.yml").read_text()
+        gate = "if: ${{ success() && steps.build.outcome == 'success' }}"
+        self.assertEqual(workflow.count(gate), 2)
+        build_block = workflow[workflow.index("Build klee customer modules (first attempt)"):
+                               workflow.index("Collect built modules artifact payload")]
+        self.assertIn("continue-on-error: true", build_block)
+        self.assertIn("bsp_ci.py result", workflow)
 
     def test_workflow_graph_mode_and_checkpoint_cache(self):
         workflow = (ci.CHECKOUT / ".github/workflows/bsp-modules.yml").read_text()
