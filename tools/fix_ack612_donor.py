@@ -220,6 +220,10 @@ GLOBAL_REGEX_RENAMES = [
     (r"\bstrtobool\s*\(", "kstrtobool("),
     (r"of_property_for_each_u32\(\s*([^,]+?)\s*,\s*([^,]+?)\s*,\s*\w+\s*,\s*\w+\s*,\s*(\w+)\s*\)",
      'of_property_for_each_u32(\\1, \\2, \\3)'),
+    # NOTE: orphan prop/p locals left by the 5-arg -> 3-arg conversion above
+    # are removed per-file in SEMANTIC_FIXES (mtk-mmdvfs.c, mtk-mml-sys.c).
+    # A global declaration-deletion regex was tried and reverted: it also
+    # hits files that still use their __be32* locals (scan2-proven).
 ]
 
 # Milestone 2: defer modules whose donor sources need a real internal API
@@ -608,12 +612,16 @@ def fix_remove_callbacks(text: str) -> tuple[str, int]:
     `conflicting types` and left `return;` in unrelated functions.  Convert
     every declaration of the callback, but only rewrite returns inside the
     definition that actually has a body.
+
+    Some donor callbacks are not `static` (e.g. `int masp_remove(...)` in
+    sec_mod.c); those are converted as well, because the .remove assignment
+    in the same file is the only use.
     """
     count = 0
     names = set(re.findall(r"\.(?:remove|exit)\s*=\s*([A-Za-z_]\w*)", text))
     for name in sorted(names):
         defs = []
-        for m in re.finditer(rf"\bstatic\s+int\s+{re.escape(name)}\s*\(([^)]*)\)", text):
+        for m in re.finditer(rf"\b(?:static\s+)?int\s+{re.escape(name)}\s*\(([^)]*)\)", text):
             params = m.group(1)
             if not any(t in params for t in REMOVE_PARAM_TYPES):
                 continue
@@ -625,6 +633,8 @@ def fix_remove_callbacks(text: str) -> tuple[str, int]:
         # Convert prototype and definition signatures alike.
         text = re.sub(rf"\bstatic\s+int\s+({re.escape(name)})\s*\(",
                       r"static void \1(", text)
+        text = re.sub(rf"(?m)^int\s+({re.escape(name)})\s*\(",
+                      r"void \1(", text)
         # Rewrite returns only inside the converted definitions.
         for m in reversed(defs):
             brace = text.find("{", m.end())
@@ -656,7 +666,10 @@ SEMANTIC_FIXES = {
         ("fwspec->ops != &mtk_iommu_ops", "false", False),
         (r"mtk_iommu_of_xlate\(struct device \*(\w+), struct of_phandle_args",
          r"mtk_iommu_of_xlate(struct device *\1, const struct of_phandle_args", True),
-        ("static void mtk_iommu_sync_map(", "static int mtk_iommu_sync_map(", False),
+        # 6.12 iotlb_sync_map returns int; the bare `return;` inside the body
+        # is rewritten by the fix_semantics hook below. Match either the
+        # pristine void form or the already-converted int form (idempotent).
+        (r"static (?:void|int) mtk_iommu_sync_map\(", "static int mtk_iommu_sync_map(", True),
     ],
     "drivers/tty/serial/8250/8250_mtk.c": [
         ("uart_circ_clear(&port->state->xmit);", "/* ack612: uart_state.xmit removed */", False),
@@ -697,23 +710,38 @@ SEMANTIC_FIXES = {
         (r"static unsigned int mtk_pd_get_performance\b",
          "static __maybe_unused unsigned int mtk_pd_get_performance", True),
     ],
-    # 6.12 of_property_for_each_u32 takes (np, propname, value).
+    # 6.12 of_property_for_each_u32 takes (np, propname, value); the global
+    # 5-arg -> 3-arg regex already converts the call. Only the `p` local is
+    # orphaned here: `prop` is still used by of_property_for_each_string
+    # below it (scan2 :1583), so keep it.
     "drivers/gpu/drm/mediatek/mml/mtk-mml-sys.c": [
-        (r"of_property_for_each_u32\(\s*(\w+),\s*\"([^\"]+)\",\s*\w+,\s*\w+,\s*(\w+)\s*\)",
-         'of_property_for_each_u32(\\1, "\\2", \\3)', True),
+        ("\tconst __be32 *p;\n", "", False),
     ],
     # spi_device.master was renamed to controller in 6.12, any variable name.
+    # 6.12 spi_device.chip_select is u8 *; the debug print only. The global
+    # spi->master rename runs first, so match the post-global text.
     "drivers/spi/spi-mt65xx.c": [
         (r"(\w+)->master\b", r"\1->controller", True),
         ("spi->cs_gpiod)", "spi->cs_gpiod[0])", False),
         ("gpiod_direction_output(spi->cs_gpiod,",
          "gpiod_direction_output(spi->cs_gpiod[0],", False),
+        ('spi_debug("chip_config->chip_select:%d,chip_config->pad_sel:%d\\n",\n'
+         '\t\t\tspi->chip_select, mdata->pad_sel[MTK_SPI_PAD_SEL]);',
+         'spi_debug("chip_config->pad_sel:%d\\n", mdata->pad_sel[MTK_SPI_PAD_SEL]);',
+         False),
     ],
     "drivers/misc/mediatek/nfc/p73-spi/p73.c": [
         (r"(\w+)->master\b", r"\1->controller", True),
+        ('pr_info("%s chip select : %d , bus number = %d \\n", __FUNCTION__, spi->chip_select, spi->controller->bus_num);',
+         'pr_info("%s bus number = %d \\n", __FUNCTION__, spi->controller->bus_num);',
+         False),
     ],
     "drivers/misc/mediatek/nfc/tmsdrv/ese/ese_driver.c": [
         (r"(\w+)->master\b", r"\1->controller", True),
+        ('TMS_DEBUG("chip select = %d , bus number = %d \\n",\n'
+         '              client->chip_select, client->controller->bus_num);',
+         'TMS_DEBUG("bus number = %d \\n", client->controller->bus_num);',
+         False),
     ],
     "drivers/input/touchscreen/NT38771/nt387xx.c": [
         (r"(\w+)->master\b", r"\1->controller", True),
@@ -726,12 +754,130 @@ SEMANTIC_FIXES = {
         (r"\budev_speed\s*>=\s*MTU3_SPEED_SUPER\b",
          "(int)udev_speed >= (int)MTU3_SPEED_SUPER", True),
     ],
-    # thermal_trace defines its own rwlock named dev_base_lock; the global
-    # rename to device_lock collided with the device_lock() function.
+    # thermal_trace.c uses dev_base_lock but the pristine donor never
+    # declares it (no DEFINE_RWLOCK anywhere in the tree): stub a local
+    # rwlock. The earlier rename to device_lock collided with the core
+    # device_lock() function and was reverted in d3122ef. Guarded by the
+    # marker so re-runs (VPS resume) stay idempotent.
     "drivers/thermal/mediatek/thermal_trace.c": [
-        ("&device_lock", "&dev_base_lock", False),
-        ("rwlock_t device_lock", "rwlock_t dev_base_lock", False),
-        ("DEFINE_RWLOCK(device_lock)", "DEFINE_RWLOCK(dev_base_lock)", False),
+        (r"(#define CREATE_TRACE_POINTS\s*\n#include \"thermal_trace\.h\"\n)"
+         r"(?!/\* ack612: donor used an undeclared rwlock)",
+         r"\1/* ack612: donor used an undeclared rwlock; stub it locally */\n"
+         r"static DEFINE_RWLOCK(dev_base_lock);\n",
+         True),
+    ],
+    # soc_temp_lvts: 6.12 thermal ops take const struct thermal_trip *
+    # instead of an int trip index, tz->trips became thermal_trip_desc[],
+    # and tz->devdata is gone. The global tz->devdata regex runs FIRST and
+    # rewrites the casts to (struct soc_temp_tz *)thermal_zone_device_priv(tz),
+    # so match that post-global form here. (The cast is redundant but
+    # harmless: thermal_zone_device_priv already returns void*.)
+    "drivers/thermal/mediatek/soc_temp_lvts.c": [
+        ("static int soc_temp_lvts_set_trip_temp(struct thermal_zone_device *tz,\n"
+         "\t\tint trip, int temp)\n"
+         "{\n"
+         "\tstruct soc_temp_tz *lvts_tz = (struct soc_temp_tz *)thermal_zone_device_priv(tz);\n"
+         "\tstruct lvts_data *lvts_data = lvts_tz->lvts_data;\n"
+         "\tconst struct thermal_trip *trip_points;\n"
+         "\n"
+         "\tint ret;\n"
+         "\n"
+         "\ttrip_points = lvts_data->tz_dev->trips;\n"
+         "\tif (!trip_points)\n"
+         "\t\treturn -EINVAL;\n"
+         "\n"
+         "\tif (trip_points[trip].type != THERMAL_TRIP_CRITICAL || lvts_tz->id != 0)",
+         "static int soc_temp_lvts_set_trip_temp(struct thermal_zone_device *tz,\n"
+         "\t\tconst struct thermal_trip *trip, int temp)\n"
+         "{\n"
+         "\tstruct soc_temp_tz *lvts_tz = (struct soc_temp_tz *)thermal_zone_device_priv(tz);\n"
+         "\tstruct lvts_data *lvts_data = lvts_tz->lvts_data;\n"
+         "\tint ret;\n"
+         "\n"
+         "\tif (trip->type != THERMAL_TRIP_CRITICAL || lvts_tz->id != 0)",
+         False),
+    ],
+    # 6.12 removed struct uart_state.xmit (circ_buf moved into the port /
+    # xmit buffer rework). The apdma TX record block is debug-only
+    # (CONFIG_UART_DMA_DATA_RECORD); neutralise the whole block in one
+    # literal so ptr/dump_len uses below cannot dangle.
+    "drivers/dma/mediatek/mtk-uart-apdma.c": [
+        ("\t\tstruct uart_8250_port *p = (struct uart_8250_port *)d->vd.tx.callback_param;\n"
+         "\t\tstruct uart_state *u_state = p->port.state;\n"
+         "\t\tstruct circ_buf *xmit = &u_state->xmit;\n"
+         "\t\tconst char *ptr = xmit->buf + xmit->tail;\n"
+         "\t\tint tx_size = CIRC_CNT_TO_END(xmit->head, xmit->tail, UART_XMIT_SIZE);\n"
+         "\t\tint dump_len = min(tx_size, UART_RECORD_MAXLEN);\n"
+         "\n"
+         "\t\tif (u_state != NULL) {\n"
+         "\t\t\tif (c->rec_info[idx].trans_len <= UART_RECORD_MAXLEN)\n"
+         "\t\t\t\tmemcpy(c->rec_info[idx].rec_buf, ptr,\n"
+         "\t\t\t\t\tmin((unsigned int)dump_len, c->rec_info[idx].trans_len));\n"
+         "\t\t} else {\n"
+         "\t\t\tc->chan_debug_value = DMA_U_STATE; /* u_state==NULL */\n"
+         "\t\t}",
+         "\t\t/* ack612: uart_state.xmit removed in 6.12; TX debug record neutralised */\n"
+         "\t\t(void)d->vd.tx.callback_param;",
+         False),
+    ],
+    # 6.12 bsg_setup_queue takes (dev, name, &limits, job_fn, ...). Build a
+    # zeroed queue_limits on the stack.
+    "drivers/ufs/mi_ufs/core/mi_ufs_bsg.c": [
+        ("\tq = bsg_setup_queue(bsg_dev, dev_name(bsg_dev), ufs_bsg_request, NULL, 0,",
+         "\tstruct queue_limits lim = {};\n"
+         "\tq = bsg_setup_queue(bsg_dev, dev_name(bsg_dev), &lim, ufs_bsg_request, NULL, 0,",
+         False),
+    ],
+    # pinctrl_gpio_direction_{input,output} take (gc, offset) in 6.12.
+    "drivers/pinctrl/mediatek/pinctrl-paris.c": [
+        ("pinctrl_gpio_direction_input(chip->base + gpio)",
+         "pinctrl_gpio_direction_input(chip, chip->base + gpio)", False),
+        ("pinctrl_gpio_direction_output(chip->base + gpio)",
+         "pinctrl_gpio_direction_output(chip, chip->base + gpio)", False),
+    ],
+    # get_file_rcu() in 6.12 takes struct file __rcu **.
+    "drivers/dma-buf/heaps/mtk_heap_debug.c": [
+        ("get_file_rcu(file)", "get_file_rcu(&file)", False),
+    ],
+    # jpeg / typec const-class errors are already fixed by the global
+    # const-stripping regexes (run 040930 details: jpeg global_regex=2,
+    # tcpci global_regex=4). A per-file semantic here would only re-add
+    # the qualifier the globals removed, so none is kept.
+    # const-qualified array member behind a non-const field pointer.
+    "drivers/iio/adc/mt6681-auxadc.c": [
+        ("const unsigned int (*rst_setting)[3];",
+         "unsigned int (*rst_setting)[3];", False),
+    ],
+    # of_property_for_each_u32 call sites already converted by the global
+    # 5-arg -> 3-arg regex. Only `p` and `hopping_rate_prop` are orphaned;
+    # `prop`/`hopping_prop` are still used by for_each_string nearby.
+    "drivers/soc/mediatek/mtk-mmdvfs.c": [
+        ("\tstruct property *hopping_prop, *hopping_rate_prop;\n",
+         "\tstruct property *hopping_prop;\n", False),
+        ("\tconst __be32 *p;\n", "", False),
+    ],
+    # Trace headers self-include via TRACE_INCLUDE_PATH `.`; in the Bazel
+    # sandbox `.` resolves to the execroot, not the donor dir. Rewrite to
+    # the repo-relative path the header lives at in the workspace.
+    "drivers/interconnect/mediatek/mmqos_events.h": [
+        ("#define TRACE_INCLUDE_PATH .",
+         "#define TRACE_INCLUDE_PATH kernel_device_modules-6.6/drivers/interconnect/mediatek", False),
+    ],
+    "drivers/interconnect/mediatek/mmqos_hrt_events.h": [
+        ("#define TRACE_INCLUDE_PATH .",
+         "#define TRACE_INCLUDE_PATH kernel_device_modules-6.6/drivers/interconnect/mediatek", False),
+    ],
+    "drivers/misc/mediatek/usb/usb_logger/u_logger_trace.h": [
+        ("#define TRACE_INCLUDE_PATH .",
+         "#define TRACE_INCLUDE_PATH kernel_device_modules-6.6/drivers/misc/mediatek/usb/usb_logger", False),
+    ],
+    "drivers/misc/mediatek/usb/usb_offload/usb_offload_trace.h": [
+        ("#define TRACE_INCLUDE_PATH .",
+         "#define TRACE_INCLUDE_PATH kernel_device_modules-6.6/drivers/misc/mediatek/usb/usb_offload", False),
+    ],
+    "drivers/misc/mediatek/usb/usb_xhci/xhci-trace.h": [
+        ("#define TRACE_INCLUDE_PATH .",
+         "#define TRACE_INCLUDE_PATH kernel_device_modules-6.6/drivers/misc/mediatek/usb/usb_xhci", False),
     ],
     # 6.12 removed struct iommu_fault_event. The donor SMMU headers only
     # pass/store the fault record; use an opaque pointer there. Field
@@ -779,8 +925,8 @@ def fix_semantics(text: str, rel: str) -> tuple[str, int]:
                 body = text[brace:close + 1]
                 new_body, n = re.subn(r"(?m)^(\s*)return\s*;", r"\1return 0;", body)
                 count += n
-                if "return 0;" not in body:
-                    new_body = body[:-1] + "\n\treturn 0;\n}"
+                if "return 0;" not in new_body:
+                    new_body = new_body[:-1] + "\n\treturn 0;\n}"
                     count += 1
                 text = text[:brace] + new_body + text[close + 1:]
     # strlcpy was removed in 6.x; both donor call sites ignore the return value.
@@ -1028,9 +1174,13 @@ def main() -> int:
         print(f"ERROR: not a bsp workspace: {device}", file=sys.stderr)
         return 2
 
-    evidence = Path.cwd() / "ci-evidence-bsp"
-    if not evidence.is_dir():
-        evidence = root.parent / "klee-ack612-kernel" / "ci-evidence-bsp"
+    evidence_env = os.environ.get("ACK612_EVIDENCE_DIR", "").strip()
+    if evidence_env:
+        evidence = Path(evidence_env).expanduser()
+    else:
+        evidence = Path.cwd() / "ci-evidence-bsp"
+        if not evidence.is_dir():
+            evidence = root.parent / "klee-ack612-kernel" / "ci-evidence-bsp"
     cache_path = evidence / "donor-fix-cache.json"
     tool_key = "_tool"
     tool_sig = hashlib.sha256(Path(__file__).read_bytes()).hexdigest()

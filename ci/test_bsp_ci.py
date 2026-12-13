@@ -514,6 +514,24 @@ class PolicyTests(unittest.TestCase):
                 ci.ci_paths()
 
 
+class DonorFixWiringTests(unittest.TestCase):
+    def test_patch_runs_donor_fix_with_evidence_env(self):
+        source = (ci.CHECKOUT / "ci/bsp_ci.py").read_text(encoding="utf-8")
+        self.assertIn('"tools" / "fix_ack612_donor.py"', source)
+        self.assertIn('"donor-fix"', source)
+        self.assertIn('donor_env["ACK612_EVIDENCE_DIR"]', source)
+        # Donor-fix must run after the build-graph transforms but before the
+        # patch report is written, so failures abort the patch step.
+        self.assertLess(source.index("device.bazelrc"),
+                        source.index("donor-fix"))
+        self.assertLess(source.index("donor-fix"),
+                        source.index('write_json(evidence / "patch-report.json"'))
+        # The donor tool must honor the evidence override (else GH/VPS runs
+        # would scatter reports outside ci-evidence-bsp).
+        tool = (ci.CHECKOUT / "tools/fix_ack612_donor.py").read_text(encoding="utf-8")
+        self.assertIn("ACK612_EVIDENCE_DIR", tool)
+
+
 class WorkflowTests(unittest.TestCase):
     def test_workflow_ordering_and_gates(self):
         workflow = (ci.CHECKOUT / ".github/workflows/bsp-modules.yml").read_text()

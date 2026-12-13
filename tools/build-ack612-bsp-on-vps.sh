@@ -147,10 +147,9 @@ echo "==> Steps: policy -> bootstrap -> sync -> patch -> preflight -> ${MODE} ->
 python3 ci/bsp_ci.py policy
 python3 ci/bsp_ci.py bootstrap
 python3 ci/bsp_ci.py sync
+# patch() now runs the idempotent donor-fix tool itself (shared with the
+# GitHub workflow); never run the donor tool twice on the same workspace.
 python3 ci/bsp_ci.py patch
-# Idempotent 6.6 -> 6.12 donor source compatibility fixes (never re-run patch()
-# on an already-patched workspace; this script is safe to re-run any time).
-python3 tools/fix_ack612_donor.py --root "${KERNEL_ROOT}"
 python3 ci/bsp_ci.py preflight
 
 build_rc=0

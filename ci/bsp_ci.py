@@ -819,6 +819,28 @@ def patch(root, evidence):
 
     (device / "device.bazelrc").write_text(
         "common --incompatible_disallow_empty_glob=false\n", encoding="utf-8")
+
+    # Donor source compatibility fixes (6.6 -> ACK 6.12). This is the shared
+    # patch point for GitHub Actions and the VPS script; run it inside
+    # patch() so no entry point can build the unported donor tree. The tool
+    # is idempotent, checkpoint-cached, and scoped to
+    # kernel_device_modules-6.6 only; ACK/Kleaf sources stay unpatched.
+    donor_env = os.environ.copy()
+    donor_env["ACK612_EVIDENCE_DIR"] = str(evidence)
+    run_logged(root, evidence, "donor-fix", [
+        sys.executable,
+        str(CHECKOUT / "tools" / "fix_ack612_donor.py"),
+        "--root", str(root),
+    ], env=donor_env)
+    donor_report = evidence / "donor-fix-report.json"
+    if not donor_report.is_file():
+        raise ValueError("Donor-fix report missing after donor-fix step")
+    report["donor_fix"] = {
+        "tool": "tools/fix_ack612_donor.py",
+        "report": "ci-evidence-bsp/donor-fix-report.json",
+        "tool_sha256": sha256(CHECKOUT / "tools" / "fix_ack612_donor.py"),
+    }
+
     report["deferred_kleaf_labels"] = DEFERRED_KLEAF_LABELS
     report["deferred_device_paths"] = DEFERRED_DEVICE_PATHS
     report["ack612_extra_module_outs"] = ACK612_EXTRA_MODULE_OUTS
