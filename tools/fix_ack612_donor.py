@@ -191,6 +191,15 @@ GLOBAL_REGEX_RENAMES = [
     (r"(?m)^(\s*)const\s+int\s+(\w+\s*\()", r"\1int \2"),
     (r"extern const char \*const\b", "extern const char *"),
     (r"\bret\s*=\s*dma_set_max_seg_size\(", "dma_set_max_seg_size("),
+    (r"\bMAX_ORDER\b", "MAX_PAGE_ORDER"),
+    (r"\bDMA_BIT_MASK\(64\)", "~0ULL"),
+    (r"cache_enabled\s*=\s*!!test_bit\(QUEUE_FLAG_WC,[^;]*;", "cache_enabled = false;"),
+    (r"\bopp_to_performance_state\b", "set_performance_state"),
+    (r"return\s+register_shrinker\([^;]*;", "return 0;"),
+    (r"\bregister_shrinker\([^;]*;", ";"),
+    (r"\bunregister_shrinker\([^;]*;", ";"),
+    (r"\bdma_buf_get_each\([^;]*;", ";"),
+    (r"\btrace_android_vh_\w+\([^;]*;", ";"),
 ]
 
 # Milestone 2: defer modules whose donor sources need a real internal API
@@ -632,6 +641,28 @@ SEMANTIC_FIXES = {
     "drivers/tty/serial/8250/8250_mtk.c": [
         ("uart_circ_clear(&port->state->xmit);", "/* ack612: uart_state.xmit removed */", False),
     ],
+    # 6.12 power_supply_desc.usb_types is a u32 bitmap; donor sets a pointer
+    # array plus a count. Convert assignments to a bitmap built from the array.
+    "drivers/power/supply/mtk_charger.c": [
+        (r"(\w+(?:->|\.)\w+)\.usb_types\s*=\s*(\w+)\s*;",
+         r"\1.usb_types = 0; for (int ack612_i = 0; ack612_i < (int)ARRAY_SIZE(\2); ack612_i++) \1.usb_types |= BIT(\2[ack612_i]);", True),
+        (r"(\w+(?:->|\.)\w+)\.num_usb_types\s*=\s*ARRAY_SIZE\([^)]*\)\s*;\s*", "", True),
+        (r"\.num_usb_types\s*=\s*ARRAY_SIZE\([^)]*\)\s*,\s*", "", True),
+        (r"(\w+(?:->|\.)\w*)\.num_usb_types\b", "ARRAY_SIZE(charger_psy_usb_types)", True),
+    ],
+    # spi_device.master was renamed to controller in 6.12, any variable name.
+    "drivers/spi/spi-mt65xx.c": [
+        (r"(\w+)->master\b", r"\1->controller", True),
+    ],
+    "drivers/misc/mediatek/nfc/p73-spi/p73.c": [
+        (r"(\w+)->master\b", r"\1->controller", True),
+    ],
+    "drivers/misc/mediatek/nfc/tmsdrv/ese/ese_driver.c": [
+        (r"(\w+)->master\b", r"\1->controller", True),
+    ],
+    "drivers/input/touchscreen/NT38771/nt387xx.c": [
+        (r"(\w+)->master\b", r"\1->controller", True),
+    ],
 }
 
 
@@ -820,6 +851,71 @@ def patch_minimal_defer(device: Path) -> dict:
             "dropped_kleaf_labels": len(drop_labels)}
 
 
+COMPILE_DEFER_ROOTS = [
+    "drivers/tee/mitee",
+    "drivers/tee/teeperf",
+    "drivers/misc/mediatek/apusys",
+    "drivers/misc/mediatek/geniezone",
+    "drivers/misc/mediatek/rps",
+    "drivers/media/platform/mtk-vcodec",
+    "drivers/media/platform/mtk-vcu",
+    "drivers/misc/mediatek/slbc",
+    "drivers/misc/mediatek/trusted_mem",
+]
+
+
+def patch_compile_defer(device: Path) -> dict:
+    """Stop Kbuild compiling deferred subsystems (out-list removal is not
+    enough: make modules still builds every =m object). Unsets their
+    CONFIGs in klee.config and rewrites obj lines to obj-n."""
+    roots = [x for x in COMPILE_DEFER_ROOTS if (device / x).is_dir()]
+    basenames = {Path(x).name for x in roots}
+    configs: set[str] = set()
+    changed_makefiles = 0
+    for mf in sorted(device.rglob("Makefile*")):
+        if not mf.is_file() or not mf.name.startswith("Makefile"):
+            continue
+        rel = mf.relative_to(device).as_posix()
+        in_root = any(rel == r or rel.startswith(r + "/") for r in roots)
+        try:
+            text = mf.read_text(encoding="utf-8", errors="surrogateescape")
+        except OSError:
+            continue
+        out_lines = []
+        changed = False
+        for line in text.splitlines(keepends=True):
+            deferred_ref = any(f"{b}/" in line for b in basenames)
+            if "obj-" in line and (in_root or deferred_ref):
+                configs.update(re.findall(r"CONFIG_[A-Za-z0-9_]+", line))
+                new_line = re.sub(r"obj-\$\(CONFIG_[A-Za-z0-9_]+\)", "obj-n", line)
+                new_line = re.sub(r"obj-[ym]\b", "obj-n", new_line)
+                if new_line != line:
+                    changed = True
+                out_lines.append(new_line)
+            else:
+                out_lines.append(line)
+        if changed and not mf.is_symlink():
+            mf.write_text("".join(out_lines), encoding="utf-8", errors="surrogateescape")
+            changed_makefiles += 1
+    klee = device / "kernel/configs/klee.config"
+    cfg_changed = 0
+    if klee.is_file():
+        text = klee.read_text(encoding="utf-8", errors="surrogateescape")
+        for cfg in sorted(configs):
+            unset = f"# {cfg} is not set"
+            pat = re.compile(rf"(?m)^{re.escape(cfg)}=.*$")
+            if pat.search(text):
+                text = pat.sub(unset, text)
+                cfg_changed += 1
+            elif unset not in text:
+                text = text.rstrip("\n") + f"\n{unset}\n"
+                cfg_changed += 1
+        klee.write_text(text, encoding="utf-8", errors="surrogateescape")
+    return {"status": "applied", "roots": roots,
+            "configs_disabled": cfg_changed,
+            "makefiles_changed": changed_makefiles}
+
+
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--root", default=os.environ.get("KERNEL_ROOT", ""),
@@ -907,7 +1003,9 @@ def main() -> int:
 
     defer_report = patch_extra_defer(device)
     minimal_report = patch_minimal_defer(device)
+    compile_report = patch_compile_defer(device)
     print(f"[fix] minimal defer: {json.dumps(minimal_report)}", flush=True)
+    print(f"[fix] compile defer: {json.dumps(compile_report)}", flush=True)
     print(f"[fix] defer: {json.dumps(defer_report)}", flush=True)
 
     report = {
@@ -920,6 +1018,7 @@ def main() -> int:
         "skipped_cached": skipped,
         "deferred_modules": defer_report,
         "minimal_defer": minimal_report,
+        "compile_defer": compile_report,
         "unresolved_include_paths": unresolved,
         "note": "Mechanically safe transforms only; semantic ports are listed in the handoff doc.",
     }
