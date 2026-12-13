@@ -106,6 +106,7 @@ HEADER_REWRITES = {
     "#include <mtk_qos_share.h>": '#include "mtk_qos_share.h"',
     "#include <drm/mediatek_drm.h>": '#include "drm/mediatek_drm.h"',
     "#include <mtk_slbc_sram.h>": '#include "mtk_slbc_sram.h"',
+    "#include <swpm_dbg_fs_common.h>": '#include "swpm_dbg_fs_common.h"',
     "#include <slbc_ipi.h>": '#include "slbc_ipi.h"',
     "#include <slbc_trace.h>": '#include "slbc_trace.h"',
 }
@@ -153,6 +154,8 @@ GLOBAL_INCLUDE_RULES = [
     (r"\bstruct\s+iommu_fault_event\b", "linux/iommu.h"),
     (r"\bstruct\s+thermal_zone_device\b", "linux/thermal.h"),
     (r"\btask_tgid_nr\b", "linux/sched.h"),
+    (r"\btask_tgid_nr\b", "linux/sched/signal.h"),
+    (r"\bstrtobool\b", "linux/kstrtox.h"),
     (r"\bdma_buf_get_each\b", "linux/dma-buf.h"),
     (r"\b(?:devm_of_platform_populate|of_platform_populate)\b", "linux/of_platform.h"),
     # Broad fallbacks: any of_/platform_ helper implies its header. Including
@@ -183,6 +186,7 @@ GLOBAL_RENAMES = {
     "dev_base_lock": "device_lock",
     "GPIOF_DIR_IN": "GPIOD_IN",
     "SLAB_MEM_SPREAD": "0",
+    "pwm_apply_state": "pwm_apply_might_sleep",
 }
 
 # Regex rewrites applied to every donor file. Thermal zone struct became
@@ -196,7 +200,14 @@ GLOBAL_REGEX_RENAMES = [
     (r"\bconst\s+char\s*\*const\b", "const char *"),
     (r"(?m)^(\s*)const\s+(int|long|unsigned|u32|u64|bool)\s+(\w+\s*\()",
      r"\1\2 \3"),
+    (r"if\s*\(\s*dma_set_max_seg_size\(([^)]*)\)\s*\)",
+     r"dma_set_max_seg_size(\1); if (false)"),
+    (r"\breturn\s+dma_set_max_seg_size\(", "dma_set_max_seg_size("),
     (r"(?m)^(\s*)\w+\s*=\s*dma_set_max_seg_size\(", r"\1dma_set_max_seg_size("),
+    (r"\bblk_queue_write_cache\([^;]*;", ";"),
+    (r"\bnetlink_cfg\.cb_mutex\s*=\s*NULL;\s*", ""),
+    (r"static struct shrinker (\w+)", r"static __maybe_unused struct shrinker \1"),
+    (r"\bpage_mapcount_reset\([^;]*;", ";"),
     (r"\bMAX_ORDER\b", "MAX_PAGE_ORDER"),
     (r"\bDMA_BIT_MASK\(64\)", "~0ULL"),
     (r"cache_enabled\s*=\s*!!test_bit\(QUEUE_FLAG_WC,[^;]*;", "cache_enabled = false;"),
@@ -661,6 +672,8 @@ SEMANTIC_FIXES = {
         (r"\.num_usb_types\s*=\s*ARRAY_SIZE\([^)]*\)\s*,\s*", "", True),
         (r"(\.usb_types\s*=\s*)\w+\s*,", r"\1 0,", True),
         (r"(\w+(?:->|\.)\w+)\.num_usb_types\s*=\s*ARRAY_SIZE\([^)]*\)\s*;\s*", "", True),
+        ("static enum power_supply_usb_type mt6375_chg_psy_usb_types",
+         "static __maybe_unused enum power_supply_usb_type mt6375_chg_psy_usb_types", False),
     ],
     # 6.12 genpd dropped opp_to_performance_state; the donor callback takes
     # an opp pointer, not a perf-state value. Drop the assignment for the
@@ -668,10 +681,18 @@ SEMANTIC_FIXES = {
     "drivers/soc/mediatek/mtk-scpsys.c": [
         (r"genpd->set_performance_state\s*=\s*[^;]*;",
          "/* ack612: genpd perf-state callback removed */", True),
+        (r"static int mtk_pd_set_performance\b",
+         "static __maybe_unused int mtk_pd_set_performance", True),
+        (r"static unsigned int mtk_pd_get_performance\b",
+         "static __maybe_unused unsigned int mtk_pd_get_performance", True),
     ],
     "drivers/soc/mediatek/mtk-scpsys-dummy.c": [
         (r"genpd->set_performance_state\s*=\s*[^;]*;",
          "/* ack612: genpd perf-state callback removed */", True),
+        (r"static int mtk_pd_set_performance\b",
+         "static __maybe_unused int mtk_pd_set_performance", True),
+        (r"static unsigned int mtk_pd_get_performance\b",
+         "static __maybe_unused unsigned int mtk_pd_get_performance", True),
     ],
     # 6.12 of_property_for_each_u32 takes (np, propname, value).
     "drivers/gpu/drm/mediatek/mml/mtk-mml-sys.c": [
@@ -681,6 +702,9 @@ SEMANTIC_FIXES = {
     # spi_device.master was renamed to controller in 6.12, any variable name.
     "drivers/spi/spi-mt65xx.c": [
         (r"(\w+)->master\b", r"\1->controller", True),
+        ("spi->cs_gpiod)", "spi->cs_gpiod[0])", False),
+        ("gpiod_direction_output(spi->cs_gpiod,",
+         "gpiod_direction_output(spi->cs_gpiod[0],", False),
     ],
     "drivers/misc/mediatek/nfc/p73-spi/p73.c": [
         (r"(\w+)->master\b", r"\1->controller", True),
@@ -691,10 +715,26 @@ SEMANTIC_FIXES = {
     "drivers/input/touchscreen/NT38771/nt387xx.c": [
         (r"(\w+)->master\b", r"\1->controller", True),
     ],
+    "drivers/ufs/mi_ufs/core/mi_ufshcd.c": [
+        (r"hba->tmf_queue\s*=\s*blk_mq_init_queue\([^;]*;", "hba->tmf_queue = NULL;", True),
+        (r"\bblk_queue_update_dma_pad\([^;]*;", ";", True),
+    ],
+    "drivers/usb/mtu3/mtu3_core.c": [
+        (r"\budev_speed\s*>=\s*MTU3_SPEED_SUPER\b",
+         "(int)udev_speed >= (int)MTU3_SPEED_SUPER", True),
+    ],
 }
 
 
 def fix_semantics(text: str, rel: str) -> tuple[str, int]:
+    parts: list[str] = []
+    for seg in rel.split("/"):
+        if seg == "..":
+            if parts:
+                parts.pop()
+        elif seg not in ("", "."):
+            parts.append(seg)
+    rel = "/".join(parts)
     count = 0
     for pattern, repl, is_regex in SEMANTIC_FIXES.get(rel, []):
         if is_regex:
@@ -889,6 +929,7 @@ COMPILE_DEFER_ROOTS = [
     "drivers/media/platform/mtk-vcu",
     "drivers/misc/mediatek/slbc",
     "drivers/misc/mediatek/trusted_mem",
+    "drivers/misc/mediatek/cameraisp",
 ]
 
 
