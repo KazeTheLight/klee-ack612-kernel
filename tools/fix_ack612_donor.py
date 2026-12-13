@@ -849,10 +849,21 @@ SEMANTIC_FIXES = {
     # const-stripping regexes (run 040930 details: jpeg global_regex=2,
     # tcpci global_regex=4). A per-file semantic here would only re-add
     # the qualifier the globals removed, so none is kept.
-    # NOTE: no mt6681-auxadc semantic is kept. The field
-    # `const unsigned int (*rst_setting)[3]` is correct as-is; the error at
-    # :155 came from the global const-strip regex firing on the pointer
-    # declarator (fixed by the (?<!\(\*) guard above).
+    # The field `const unsigned int (*rst_setting)[3]` is correct in the
+    # pristine donor, but tool versions before the greedy-type regex fix
+    # stripped its const in already-patched workspaces (VPS resume still
+    # failed at :155). Restore the qualifier explicitly; harmless on a
+    # fresh tree where the global no longer strips it.
+    "drivers/iio/adc/mt6681-auxadc.c": [
+        (r"(?<!const )unsigned int \(\*rst_setting\)\[3\];",
+         "const unsigned int (*rst_setting)[3];", True),
+    ],
+    # Same already-stripped repair for the other pointer declarator the old
+    # regex hit in the tree (scan2-proven, 2 hits total).
+    "sound/soc/mediatek/codec/mt6358/mtk-soc-codec-6358.c": [
+        (r"(?<!const )unsigned short \(\*pBuf\)\[22\];",
+         "const unsigned short (*pBuf)[22];", True),
+    ],
     # of_property_for_each_u32 call sites already converted by the global
     # 5-arg -> 3-arg regex. Only `p` and `hopping_rate_prop` are orphaned;
     # `prop`/`hopping_prop` are still used by for_each_string nearby.
