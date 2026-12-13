@@ -285,34 +285,41 @@ def fix_remove_callbacks(text: str) -> tuple[str, int]:
 
 
 # Verified semantic API changes, scoped to the files that produced them.
+# Each entry is (pattern, replacement, is_regex). Literal strings contain
+# unescaped '(' and must not be fed to re.subn.
 SEMANTIC_FIXES = {
     "drivers/misc/mediatek/tinysys_scmi/tinysys-scmi-drv.c": [
         (r"devm_event_notifier_unregister\(sdev,\s*SCMI_PROTOCOL_TINYSYS,\s*"
          r"SCMI_EVENT_TINYSYS_NOTIFIER,\s*&f_id,\s*&tinysys_nb\)",
-         "devm_event_notifier_unregister(sdev, &tinysys_nb)"),
+         "devm_event_notifier_unregister(sdev, &tinysys_nb)", True),
     ],
     "drivers/pwm/pwm-mtk-disp.c": [
-        (r"(?m)^\s*\.owner\s*=\s*THIS_MODULE,\s*\n", ""),
-        ("dev_info(mdp->chip.dev,", "dev_info(&mdp->chip.dev,"),
-        ("mdp->chip.dev = &pdev->dev;", "mdp->chip.dev = pdev->dev;"),
+        (r"(?m)^\s*\.owner\s*=\s*THIS_MODULE,\s*\n", "", True),
+        ("dev_info(mdp->chip.dev,", "dev_info(&mdp->chip.dev,", False),
+        ("mdp->chip.dev = &pdev->dev;", "mdp->chip.dev = pdev->dev;", False),
     ],
     "drivers/iommu/mtk_iommu.c": [
-        ("ret = dma_set_max_seg_size(", "dma_set_max_seg_size("),
-        ("fwspec->ops != &mtk_iommu_ops", "false"),
+        ("ret = dma_set_max_seg_size(", "dma_set_max_seg_size(", False),
+        ("fwspec->ops != &mtk_iommu_ops", "false", False),
         (r"mtk_iommu_of_xlate\(struct device \*(\w+), struct of_phandle_args",
-         r"mtk_iommu_of_xlate(struct device *\1, const struct of_phandle_args"),
-        ("static void mtk_iommu_sync_map(", "static int mtk_iommu_sync_map("),
+         r"mtk_iommu_of_xlate(struct device *\1, const struct of_phandle_args", True),
+        ("static void mtk_iommu_sync_map(", "static int mtk_iommu_sync_map(", False),
     ],
     "drivers/tty/serial/8250/8250_mtk.c": [
-        ("uart_circ_clear(&port->state->xmit);", "/* ack612: uart_state.xmit removed */"),
+        ("uart_circ_clear(&port->state->xmit);", "/* ack612: uart_state.xmit removed */", False),
     ],
 }
 
 
 def fix_semantics(text: str, rel: str) -> tuple[str, int]:
     count = 0
-    for pattern, repl in SEMANTIC_FIXES.get(rel, []):
-        text, n = re.subn(pattern, repl, text)
+    for pattern, repl, is_regex in SEMANTIC_FIXES.get(rel, []):
+        if is_regex:
+            text, n = re.subn(pattern, repl, text)
+        else:
+            n = text.count(pattern)
+            if n:
+                text = text.replace(pattern, repl)
         count += n
     if rel == "drivers/iommu/mtk_iommu.c" and "return 0;" not in text.split("mtk_iommu_sync_map")[1][:1200]:
         m = re.search(r"static int mtk_iommu_sync_map\s*\([^)]*\)\s*\{", text)
