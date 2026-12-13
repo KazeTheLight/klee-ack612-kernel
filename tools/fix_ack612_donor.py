@@ -21,6 +21,7 @@ import json
 import os
 import re
 import sys
+import time
 from collections import Counter
 from pathlib import Path
 
@@ -402,8 +403,16 @@ def main() -> int:
         if path.is_file() and path.suffix in (".c", ".h"):
             targets.add(path)
 
-    for path in sorted(targets):
+    ordered = sorted(targets)
+    started = time.monotonic()
+    print(f"[fix] start: {len(ordered)} donor files, root={root}", flush=True)
+
+    for index, path in enumerate(ordered, 1):
         rel = path.relative_to(device).as_posix()
+        if index % 100 == 0 or index == len(ordered):
+            print(f"[fix] {index}/{len(ordered)} files, "
+                  f"{time.monotonic() - started:.1f}s, "
+                  f"{len(details)} changed", flush=True)
         before = path.read_bytes()
         text = before.decode("utf-8", errors="surrogateescape")
         local: Counter = Counter()
@@ -462,6 +471,8 @@ def main() -> int:
         print(f"report: {out}")
     print(json.dumps({"stats": dict(stats), "files_changed": len(details),
                       "unresolved": unresolved}, indent=2))
+    print(f"[fix] done in {time.monotonic() - started:.1f}s "
+          f"({'dry-run' if args.dry_run else 'written'})", flush=True)
     return 0
 
 
