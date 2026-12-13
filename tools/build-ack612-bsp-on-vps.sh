@@ -141,6 +141,9 @@ python3 ci/bsp_ci.py policy
 python3 ci/bsp_ci.py bootstrap
 python3 ci/bsp_ci.py sync
 python3 ci/bsp_ci.py patch
+# Idempotent 6.6 -> 6.12 donor source compatibility fixes (never re-run patch()
+# on an already-patched workspace; this script is safe to re-run any time).
+python3 tools/fix_ack612_donor.py --root "${KERNEL_ROOT}"
 python3 ci/bsp_ci.py preflight
 
 build_rc=0
@@ -238,6 +241,31 @@ if [ "${pack_rc}" -ne 0 ]; then
   final_rc="${pack_rc}"
 fi
 
+# --- Always publish the diagnostics log after a run -------------------------
+# Non-fatal: a mirror/docroot problem must never change the build result.
+# ServerHive Apache docroot is public at
+#   https://ferrari.serverhive.in/kazethelight/<file>
+upload_logs() {
+  local docroot="/var/www/html/kazethelight"
+  local stamp out text
+  stamp="$(date +%Y%m%d-%H%M%S)"
+  out="${HOME}/klee612-log-${stamp}.tar.gz"
+  [ -d "${WORKDIR}/ci-evidence-bsp" ] || return 0
+  tar -czf "${out}" -C "${WORKDIR}" ci-evidence-bsp 2>/dev/null || return 0
+  if mkdir -p "${docroot}" 2>/dev/null && cp "${out}" "${docroot}/" 2>/dev/null; then
+    echo "==> LOG MIRROR: https://ferrari.serverhive.in/kazethelight/$(basename "${out}")"
+    sha256sum "${out}" || true
+  fi
+  if [ -f "${WORKDIR}/ci-evidence-bsp/build-command.log" ]; then
+    text="/tmp/klee612-build-${stamp}.log.txt"
+    tr '\r' '\n' < "${WORKDIR}/ci-evidence-bsp/build-command.log" > "${text}" 2>/dev/null || return 0
+    if cp "${text}" "${docroot}/klee612-build.log.txt" 2>/dev/null; then
+      echo "==> LOG TEXT: https://ferrari.serverhive.in/kazethelight/klee612-build.log.txt"
+    fi
+  fi
+}
+upload_logs || echo "WARN: automatic log upload skipped (docroot not writable?)" >&2
+
 # --- Optional: upload boot.img (and optionally modules) to a mirror link ----
 # Off by default because mirror links are public. Enable with UPLOAD_MIRROR=1
 # (choose host with MIRROR=0x0st|tmpfiles|transfer, see tools/upload-to-mirror.sh).
@@ -272,7 +300,9 @@ else
   echo "    cd ${WORKDIR} && export GITHUB_ACTIONS=true GITHUB_REPOSITORY=${REPO_SLUG} \\"
   echo "      RUNNER_TEMP=${RUNNER_TEMP} KERNEL_ROOT=${KERNEL_ROOT} \\"
   echo "      GITHUB_SHA=\$(git rev-parse HEAD) GITHUB_RUN_ID=vps-manual GITHUB_RUN_ATTEMPT=1 BSP_MODE=${MODE}"
-  echo "    python3 ci/bsp_ci.py patch && python3 ci/bsp_ci.py preflight && python3 ci/bsp_ci.py ${MODE}"
+  echo "    python3 tools/fix_ack612_donor.py --root \${KERNEL_ROOT}"
+  echo "    python3 ci/bsp_ci.py build"
+  echo "    (do NOT re-run patch(): its anchors are already consumed on this workspace)"
 fi
 
 exit "${final_rc}"

@@ -1,0 +1,368 @@
+#!/usr/bin/env python3
+"""Idempotent ACK 6.12 compatibility fixes for the 6.6-era donor tree.
+
+This runs against an already synced + already patched bsp workspace. It only
+touches files under ``kernel_device_modules-6.6``. It never touches ``common/``,
+DTB/DTBO, vbmeta, images, partitions, or any device.
+
+The transforms below are derived from the build-command.log of the VPS run
+20261213-013933 (718 error lines). Each one is mechanically safe and verified
+against the v6.12 UAPI headers where an API shape changed.
+
+Usage:
+    python3 tools/fix_ack612_donor.py --root "$KERNEL_ROOT"
+    python3 tools/fix_ack612_donor.py --root "$KERNEL_ROOT" --dry-run
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import re
+import sys
+from collections import Counter
+from pathlib import Path
+
+# relpath -> headers to guarantee. Derived from "undeclared function" and
+# "incomplete definition of type" diagnostics in build-command.log.
+INCLUDES = {
+    "drivers/char/rpmb/rpmb-mtk.c": ["linux/vmalloc.h"],
+    "drivers/clk/mediatek/clk-disable-unused.c": ["linux/platform_device.h"],
+    "drivers/cpufreq/mediatek-cpufreq-hw_fdvfs.c": ["linux/of.h"],
+    "drivers/cpufreq/mediatek-cpufreq-hw_main.c": ["linux/platform_device.h"],
+    "drivers/dma-buf/heaps/mtk-deferred-free-helper.c": ["linux/shrinker.h"],
+    "drivers/dma-buf/heaps/mtk_system_heap.c": ["linux/platform_device.h"],
+    "drivers/gpu/drm/mediatek/mediatek_v2/mtk_disp_aal.c": ["linux/vmalloc.h"],
+    "drivers/gpu/drm/mediatek/mml/mtk-mml-core.c": ["linux/vmalloc.h"],
+    "drivers/gpu/drm/mediatek/mml/mtk-mml-driver.c": ["linux/vmalloc.h"],
+    "drivers/gpu/mediatek/ged/src/ged_hal.c": ["linux/vmalloc.h"],
+    "drivers/gpu/mediatek/gpueb/gpueb_ipi.c": ["linux/vmalloc.h"],
+    "drivers/i2c/busses/i2c-mt65xx.c": ["linux/string.h"],
+    "drivers/input/fingerprint/xiaomi_fp/fp_driver.c": ["linux/platform_device.h"],
+    "drivers/input/fingerprint/xiaomi_fp/fp_platform.c": ["linux/platform_device.h"],
+    "drivers/input/misc/aw_haptic/aw8697.c": ["linux/vmalloc.h"],
+    "drivers/input/misc/si_haptic/haptic.c": ["linux/kstrtox.h", "linux/string.h"],
+    "drivers/interconnect/mediatek/mtk-emi.c": ["linux/of.h"],
+    "drivers/iommu/arm/arm-smmu-v3/arm-smmu-v3.h": ["linux/iommu.h"],
+    "drivers/iommu/arm/arm-smmu-v3/mtk-smmu-v3.h": ["linux/of.h", "linux/platform_device.h"],
+    "drivers/leds/leds-mtk-pwm.c": ["linux/pwm.h"],
+    "drivers/mailbox/mtk-mbox-mailbox.c": ["linux/platform_device.h"],
+    "drivers/mailbox/mtk-ise-mailbox.c": ["linux/platform_device.h"],
+    "drivers/media/platform/mtk-vcodec/mtk_vcodec_util.c": ["linux/vmalloc.h"],
+    "drivers/media/platform/mtk-vcodec/v1/mtk_vcodec_dec_pm_plat.c": ["linux/vmalloc.h"],
+    "drivers/media/platform/mtk-vcodec/v1/vcodec_dvfs.c": ["linux/vmalloc.h"],
+    "drivers/media/platform/mtk-vcu/mtk_vcu.c": ["linux/vmalloc.h"],
+    "drivers/mfd/mtk-spmi-pmic-debug.c": ["linux/of.h"],
+    "drivers/mfd/mtk-spmi-pmic.c": ["linux/of_platform.h"],
+    "drivers/misc/mediatek/apusys/sapu/sapu_driver.c": ["linux/of.h"],
+    "drivers/misc/mediatek/apusys/sapu/sapu_init.c": ["linux/of.h"],
+    "drivers/misc/mediatek/eccci/hif/ccci_dpmaif_debug.c": ["linux/vmalloc.h"],
+    "drivers/misc/mediatek/geniezone/gz-trusty/trusty.c": ["linux/vmalloc.h"],
+    "drivers/misc/mediatek/geniezone/gz_ffa.c": ["linux/slab.h"],
+    "drivers/misc/mediatek/geniezone/gz_main.c": ["linux/platform_device.h"],
+    "drivers/misc/mediatek/geniezone/mtee-kree/tz_mmap.c": ["linux/mm.h"],
+    "drivers/misc/mediatek/nfc/tmsdrv/ese/ese_driver.c": ["linux/spi/spi.h"],
+    "drivers/misc/mediatek/power_throttling/mtk_bp_thl.c": ["linux/platform_device.h"],
+    "drivers/misc/mediatek/power_throttling/mtk_dynamic_loading_throttling.c": [
+        "linux/of.h", "linux/of_device.h",
+    ],
+    "drivers/misc/mediatek/usb/usb_meta/usb_meta.c": ["linux/of.h", "linux/of_device.h"],
+    "drivers/misc/mediatek/usb/usb_offload/usb_offload_common.c": ["linux/of.h"],
+    "drivers/misc/mediatek/usb/usb_xhci/xhci-mtk.c": ["linux/of.h"],
+    "drivers/regulator/mt6363-regulator.c": ["linux/of_device.h"],
+    "drivers/regulator/mt6368-regulator.c": ["linux/of_device.h"],
+    "drivers/regulator/mtk-dvfsrc-regulator.c": ["linux/of_device.h"],
+    "drivers/rpmsg/mtk_rpmsg_mbox.c": ["linux/string.h"],
+    "drivers/rtc/rtc-mt6685.c": ["linux/platform_device.h"],
+    "drivers/soc/mediatek/mtk-dvfsrc.c": ["linux/of_platform.h"],
+    "drivers/spi/spi-mt65xx.c": ["linux/spi/spi.h"],
+    "drivers/spmi/spmi-mtk-mpu.c": ["linux/of.h", "linux/of_device.h", "linux/platform_device.h"],
+    "drivers/spmi/spmi-mtk-pmif-core.c": ["linux/platform_device.h"],
+    "drivers/thermal/mediatek/pmic_temp.c": ["linux/of.h", "linux/thermal.h"],
+    "drivers/ufs/ufs-mediatek-dbg.c": ["linux/vmalloc.h"],
+    "drivers/ufs/ufs-mediatek.h": ["linux/of.h"],
+    "drivers/ufs/vendor/ufs-mediatek.h": ["linux/of.h"],
+    "drivers/usb/mtu3/mtu3_core.c": ["linux/of.h"],
+    "drivers/usb/mtu3/mtu3_host.c": ["linux/platform_device.h"],
+    "drivers/usb/mtu3/mtu3_plat.c": ["linux/of.h"],
+    "sound/soc/mediatek/audio_dsp/mtk-dsp-platform-driver.c": ["linux/vmalloc.h", "sound/soc.h"],
+    "sound/soc/mediatek/common/mtk-afe-fe-dai.c": ["sound/soc.h"],
+    "sound/soc/mediatek/common/mtk-afe-platform-driver.c": ["sound/soc.h"],
+    "sound/soc/mediatek/ultrasound/ultra_common/mtk-scp-ultra.c": ["sound/soc.h"],
+}
+
+# <angled> includes that clang says must be quoted (local sibling headers),
+# plus headers relocated in 6.12.
+HEADER_REWRITES = {
+    "#include <asm/unaligned.h>": "#include <linux/unaligned.h>",
+    "#include <tee_drv.h>": "#include <linux/tee_drv.h>",
+    "#include <slbc.h>": '#include "slbc.h"',
+    "#include <slbc_ops.h>": '#include "slbc_ops.h"',
+    "#include <mtk_qos_ipi.h>": '#include "mtk_qos_ipi.h"',
+    "#include <mtk_qos_share.h>": '#include "mtk_qos_share.h"',
+    "#include <drm/mediatek_drm.h>": '#include "drm/mediatek_drm.h"',
+}
+
+# Token renames, scoped to the files that produced the diagnostic.
+TOKEN_RENAMES = {
+    "drivers/i2c/busses/i2c-mt65xx.c": {"strlcpy(": "strscpy("},
+    "drivers/misc/mediatek/nfc/nxp-i2c/i2c_drv.c": {"no_llseek": "noop_llseek"},
+    "drivers/misc/mediatek/nfc/tmsdrv/nfc/nfc_driver.c": {"no_llseek": "noop_llseek"},
+    "drivers/misc/mediatek/nfc/p73-spi/p73.c": {"no_llseek": "noop_llseek"},
+    "drivers/misc/mediatek/nfc/tmsdrv/ese/ese_driver.c": {
+        "spi_master_get_devdata": "spi_controller_get_devdata",
+    },
+    "sound/soc/codecs/pa_combine/aw882xx/aw882xx.c": {"GPIOF_DIR_IN": "GPIOD_IN"},
+    "sound/soc/codecs/tfa98xx/src/tfa98xx.c": {
+        "GPIOF_DIR_IN": "GPIOD_IN", "SLAB_MEM_SPREAD": "0",
+    },
+}
+
+REMOVE_PARAM_TYPES = ("struct platform_device *", "struct cpufreq_policy *")
+
+
+def resolve(device: Path, rel: str) -> Path | None:
+    """Resolve a relpath that may carry a Bazel sandbox prefix or ../ parts."""
+    candidates = [rel]
+    if "kernel_device_modules-6.6/" in rel:
+        candidates.append(rel.rsplit("kernel_device_modules-6.6/", 1)[-1])
+    for candidate in candidates:
+        parts = []
+        for seg in candidate.split("/"):
+            if seg == "..":
+                if parts:
+                    parts.pop()
+            elif seg not in ("", "."):
+                parts.append(seg)
+        path = device.joinpath(*parts)
+        if path.is_file():
+            return path
+    # Last resort: unique basename lookup inside the donor tree.
+    name = Path(rel).name
+    matches = [p for p in device.rglob(name) if p.is_file()]
+    return matches[0] if len(matches) == 1 else None
+
+
+def ensure_includes(text: str, headers: list[str]) -> tuple[str, int]:
+    added = 0
+    present = set(re.findall(r"^\s*#\s*include\s*[<\"]([^>\"]+)[>\"]", text, re.M))
+    missing = [h for h in headers if h not in present]
+    if not missing:
+        return text, 0
+    lines = text.splitlines(keepends=True)
+    # Insert after the first contiguous #include block near the top. Keeps
+    # SPDX/licence and leading #define pr_fmt intact.
+    insert_at = 0
+    seen_include = False
+    for i, line in enumerate(lines[:80]):
+        stripped = line.strip()
+        if stripped.startswith("#include"):
+            seen_include = True
+            insert_at = i + 1
+        elif seen_include and stripped == "":
+            continue
+        elif seen_include:
+            break
+    block = "".join(f"#include <{h}>\n" for h in missing)
+    lines.insert(insert_at, block)
+    return "".join(lines), len(missing)
+
+
+def rewrite_headers(text: str) -> tuple[str, int]:
+    count = 0
+    for old, new in HEADER_REWRITES.items():
+        n = text.count(old)
+        if n:
+            text = text.replace(old, new)
+            count += n
+    return text, count
+
+
+def fix_assign_str(text: str) -> tuple[str, int]:
+    """6.12 __assign_str(dst) takes one arg; src is captured by __string."""
+    out = []
+    i = 0
+    count = 0
+    needle = "__assign_str("
+    while True:
+        pos = text.find(needle, i)
+        if pos < 0:
+            out.append(text[i:])
+            break
+        out.append(text[i:pos])
+        depth = 1
+        j = pos + len(needle)
+        start = j
+        args = []
+        arg_start = j
+        while j < len(text) and depth:
+            ch = text[j]
+            if ch == "(":
+                depth += 1
+            elif ch == ")":
+                depth -= 1
+                if depth == 0:
+                    args.append(text[arg_start:j])
+                    break
+            elif ch == "," and depth == 1:
+                args.append(text[arg_start:j])
+                arg_start = j + 1
+            j += 1
+        if depth == 0 and len(args) >= 2 and len(args[0].strip()) >= 1:
+            out.append(needle + args[0].strip() + ")")
+            count += 1
+            i = j + 1
+        else:
+            out.append(text[pos:start])
+            i = start
+    return "".join(out), count
+
+
+def fix_drm_unlocked(text: str) -> tuple[str, int]:
+    count = text.count("DRM_UNLOCKED")
+    if not count:
+        return text, 0
+    text = re.sub(r"\s*\|\s*DRM_UNLOCKED", "", text)
+    text = re.sub(r"DRM_UNLOCKED\s*\|\s*", "", text)
+    text = text.replace("DRM_UNLOCKED", "0")
+    return text, count
+
+
+def fix_pm_runtime(text: str) -> tuple[str, int]:
+    pattern = re.compile(r"pm_runtime_get_if_active\(([^,()]+),\s*(?:true|false)\)")
+    text, n = pattern.subn(r"pm_runtime_get_if_active(\1)", text)
+    return text, n
+
+
+def _matching_brace(text: str, open_pos: int) -> int:
+    depth = 0
+    for i in range(open_pos, len(text)):
+        if text[i] == "{":
+            depth += 1
+        elif text[i] == "}":
+            depth -= 1
+            if depth == 0:
+                return i
+    return -1
+
+
+def fix_remove_callbacks(text: str) -> tuple[str, int]:
+    """6.12 platform_driver.remove / cpufreq_policy.remove return void."""
+    count = 0
+    used: set[str] = set()
+    for name in set(re.findall(r"\.remove\s*=\s*([A-Za-z_]\w*)", text)):
+        if name in used:
+            continue
+        m = re.search(rf"\bstatic\s+int\s+{re.escape(name)}\s*\(([^)]*)\)", text)
+        if not m:
+            continue
+        params = m.group(1)
+        if not any(t in params for t in REMOVE_PARAM_TYPES):
+            continue
+        brace = text.find("{", m.end())
+        if brace < 0:
+            continue
+        close = _matching_brace(text, brace)
+        if close < 0:
+            continue
+        prefix = text[:brace]
+        sig = prefix.rfind(f"static int {name}(")
+        if sig < 0:
+            continue
+        # Replace only this signature and only within this function's body.
+        new_prefix = prefix[:sig] + f"static void {name}(" + prefix[sig + len(f"static int {name}("):]
+        body = text[brace:close + 1]
+        new_body = re.sub(r"(?m)^(\s*)return\s+[^;{}]*;", r"\1return;", body)
+        text = new_prefix + new_body + text[close + 1:]
+        used.add(name)
+        count += 1
+    return text, count
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--root", default=os.environ.get("KERNEL_ROOT", ""),
+                    help="bsp workspace root (default: $KERNEL_ROOT)")
+    ap.add_argument("--dry-run", action="store_true")
+    args = ap.parse_args()
+    root = Path(args.root).expanduser()
+    device = root / "kernel_device_modules-6.6"
+    if not device.is_dir():
+        print(f"ERROR: not a bsp workspace: {device}", file=sys.stderr)
+        return 2
+
+    stats: Counter = Counter()
+    details: dict[str, dict] = {}
+    unresolved = []
+
+    targets = set()
+    for rel in INCLUDES:
+        path = resolve(device, rel)
+        if path is None:
+            unresolved.append(rel)
+            continue
+        targets.add(path)
+    for path in device.rglob("*"):
+        if path.is_file() and path.suffix in (".c", ".h"):
+            targets.add(path)
+
+    for path in sorted(targets):
+        rel = path.relative_to(device).as_posix()
+        before = path.read_bytes()
+        text = before.decode("utf-8", errors="surrogateescape")
+        local: Counter = Counter()
+        # include map lookup, including resolved alias keys
+        headers = INCLUDES.get(rel)
+        if headers is None:
+            for key, value in INCLUDES.items():
+                if resolve(device, key) == path:
+                    headers = value
+                    break
+        if headers:
+            text, n = ensure_includes(text, headers)
+            local["include"] += n
+        text, n = rewrite_headers(text)
+        local["header_rewrite"] += n
+        text, n = fix_assign_str(text)
+        local["assign_str"] += n
+        text, n = fix_drm_unlocked(text)
+        local["drm_unlocked"] += n
+        text, n = fix_pm_runtime(text)
+        local["pm_runtime"] += n
+        text, n = fix_remove_callbacks(text)
+        local["remove_void"] += n
+        for old, new in TOKEN_RENAMES.get(rel, {}).items():
+            n = text.count(old)
+            if n:
+                text = text.replace(old, new)
+                local["token_rename"] += n
+        after = text.encode("utf-8", errors="surrogateescape")
+        if after != before:
+            stats.update(local)
+            details[rel] = {k: v for k, v in local.items() if v}
+            if not args.dry_run:
+                path.write_bytes(after)
+
+    report = {
+        "tool": "fix_ack612_donor.py",
+        "root": str(root),
+        "dry_run": args.dry_run,
+        "stats": dict(stats),
+        "files_changed": len(details),
+        "details": details,
+        "unresolved_include_paths": unresolved,
+        "note": "Mechanically safe transforms only; semantic ports are listed in the handoff doc.",
+    }
+    evidence = root.parent / "klee-ack612-kernel" / "ci-evidence-bsp"
+    if evidence.is_dir():
+        out = evidence / "donor-fix-report.json"
+        out.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
+        print(f"report: {out}")
+    print(json.dumps({"stats": dict(stats), "files_changed": len(details),
+                      "unresolved": unresolved}, indent=2))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
