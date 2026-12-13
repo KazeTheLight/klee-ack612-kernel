@@ -193,6 +193,47 @@ GLOBAL_REGEX_RENAMES = [
     (r"\bret\s*=\s*dma_set_max_seg_size\(", "dma_set_max_seg_size("),
 ]
 
+# Milestone 2: defer modules whose donor sources need a real internal API
+# port (optee/tee, apusys, geniezone, rps, vcodec). They stay in the source
+# tree and can be re-enabled by removing them from these lists.
+DEFER_MARKER = "# ack612: milestone 2 defer internal-API modules"
+DEFER_KLEAF_LABELS = [
+    "//vendor/xiaomi/proprietary/mitee_drv:mitee",
+]
+DEFER_DEVICE_PATHS = [
+    "drivers/misc/mediatek/apusys/apusys.ko",
+    "drivers/misc/mediatek/apusys/apu_aov.ko",
+    "drivers/misc/mediatek/apusys/power/apu_top.ko",
+    "drivers/misc/mediatek/apusys/sapu/sapu.ko",
+    "drivers/misc/mediatek/geniezone/gz_main_mod.ko",
+    "drivers/misc/mediatek/geniezone/gz-trusty/gz_ipc_mod.ko",
+    "drivers/misc/mediatek/geniezone/gz-trusty/gz_irq_mod.ko",
+    "drivers/misc/mediatek/geniezone/gz-trusty/gz_log_mod.ko",
+    "drivers/misc/mediatek/geniezone/gz-trusty/gz_trusty_mod.ko",
+    "drivers/misc/mediatek/geniezone/gz-trusty/gz_virtio_mod.ko",
+    "drivers/misc/mediatek/geniezone/gz_tz_system.ko",
+    "drivers/misc/mediatek/rps/rps_perf.ko",
+    "drivers/media/platform/mtk-vcodec/mtk-vcodec-common.ko",
+    "drivers/media/platform/mtk-vcodec/mtk-vcodec-dec-v1.ko",
+    "drivers/media/platform/mtk-vcodec/mtk-vcodec-dec-v2.ko",
+    "drivers/media/platform/mtk-vcodec/mtk-vcodec-enc-v1.ko",
+    "drivers/media/platform/mtk-vcodec/mtk-vcodec-enc-v2.ko",
+    "drivers/tee/teeperf/teeperf.ko",
+]
+DEFER_KLEAF_LISTS = [
+    "mgk_64_kleaf_modules", "mgk_64_kleaf_eng_modules",
+    "mgk_64_kleaf_userdebug_modules", "mgk_64_kleaf_user_modules",
+]
+DEFER_DEVICE_LISTS = [
+    "mgk_64_device_modules", "mgk_64_device_eng_modules",
+    "mgk_64_device_userdebug_modules", "mgk_64_device_user_modules",
+]
+DEFER_PLATFORM_DICTS = [
+    "mgk_64_platform_device_modules", "mgk_64_platform_device_eng_modules",
+    "mgk_64_platform_device_userdebug_modules",
+    "mgk_64_platform_device_user_modules",
+]
+
 REMOVE_PARAM_TYPES = ("struct platform_device *", "struct cpufreq_policy *")
 
 
@@ -484,6 +525,41 @@ def process_file(path: Path, rel: str, headers: set[str], cached_sig,
     return "noop", rel, sig, local, None
 
 
+def patch_extra_defer(device: Path) -> dict:
+    """Append an idempotent Starlark block that drops deferred modules."""
+    bzl = device / "kernel/kleaf/mgk_64.bzl"
+    if not bzl.is_file():
+        raise FileNotFoundError(bzl)
+    text = bzl.read_text(encoding="utf-8")
+    if DEFER_MARKER in text:
+        return {"status": "already-applied"}
+    labels = [x for x in DEFER_KLEAF_LABELS if x in text]
+    paths = [x for x in DEFER_DEVICE_PATHS if x in text]
+    lines = ["", DEFER_MARKER,
+             "_ack612_defer2_kleaf = ["]
+    lines += [f'    "{x}",' for x in labels]
+    lines += ["]", "_ack612_defer2_device = ["]
+    lines += [f'    "{x}",' for x in paths]
+    lines += ["]", "def _ack612_defer_problem_modules():"]
+    lines.append("    for _lst in [" + ", ".join(DEFER_KLEAF_LISTS) + "]:")
+    lines += ["        for _item in _ack612_defer2_kleaf:",
+              "            if _item in _lst:",
+              "                _lst.remove(_item)"]
+    lines.append("    for _lst in [" + ", ".join(DEFER_DEVICE_LISTS) + "]:")
+    lines += ["        for _item in _ack612_defer2_device:",
+              "            if _item in _lst:",
+              "                _lst.remove(_item)"]
+    lines.append("    for _d in [" + ", ".join(DEFER_PLATFORM_DICTS) + "]:")
+    lines += ["        for _item in _ack612_defer2_device:",
+              "            if _item in _d:",
+              "                _d.pop(_item, None)",
+              "", "_ack612_defer_problem_modules()", ""]
+    bzl.write_text(text.rstrip("\n") + "\n" + "\n".join(lines), encoding="utf-8")
+    return {"status": "applied", "kleaf_labels": len(labels),
+            "device_paths": len(paths),
+            "missing_paths": [x for x in DEFER_DEVICE_PATHS if x not in text]}
+
+
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--root", default=os.environ.get("KERNEL_ROOT", ""),
@@ -569,6 +645,9 @@ def main() -> int:
                       f"{time.monotonic() - started:.1f}s, "
                       f"{len(details)} changed, {skipped} cached", flush=True)
 
+    defer_report = patch_extra_defer(device)
+    print(f"[fix] defer: {json.dumps(defer_report)}", flush=True)
+
     report = {
         "tool": "fix_ack612_donor.py",
         "root": str(root),
@@ -577,6 +656,7 @@ def main() -> int:
         "files_changed": len(details),
         "details": details,
         "skipped_cached": skipped,
+        "deferred_modules": defer_report,
         "unresolved_include_paths": unresolved,
         "note": "Mechanically safe transforms only; semantic ports are listed in the handoff doc.",
     }
