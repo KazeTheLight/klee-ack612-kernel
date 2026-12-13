@@ -658,14 +658,25 @@ def git(root, *args):
 
 
 def fetch_launcher(url):
-    with urlopen(url, timeout=90) as response:
-        encoded = response.read(1024 * 1024 + 1)
-    if len(encoded) > 1024 * 1024:
-        raise ValueError("Repo launcher response exceeds size limit")
-    body = base64.b64decode(encoded, validate=True)
-    if hashlib.sha256(body).hexdigest() != REPO_HASH:
-        raise ValueError("Repo launcher hash mismatch")
-    return body
+    # gerrit.googlesource.com occasionally returns transient HTTP 503s;
+    # retry a few times before failing bootstrap.
+    last_error = None
+    for attempt in range(4):
+        try:
+            with urlopen(url, timeout=90) as response:
+                encoded = response.read(1024 * 1024 + 1)
+            if len(encoded) > 1024 * 1024:
+                raise ValueError("Repo launcher response exceeds size limit")
+            body = base64.b64decode(encoded, validate=True)
+            if hashlib.sha256(body).hexdigest() != REPO_HASH:
+                raise ValueError("Repo launcher hash mismatch")
+            return body
+        except Exception as error:
+            last_error = error
+            if attempt == 3:
+                raise
+            time.sleep(5 * (attempt + 1))
+    raise last_error
 
 
 def bootstrap(root, evidence):
