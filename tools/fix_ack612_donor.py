@@ -386,12 +386,17 @@ def main() -> int:
     details: dict[str, dict] = {}
     unresolved = []
 
+    # Resolve every curated path exactly once. The previous version called
+    # resolve() (which may walk the whole tree) for all 60 keys on every file,
+    # which dominated runtime on a large donor tree.
+    includes_by_path: dict[Path, set[str]] = {}
     targets = set()
-    for rel in INCLUDES:
+    for rel, headers in INCLUDES.items():
         path = resolve(device, rel)
         if path is None:
             unresolved.append(rel)
             continue
+        includes_by_path.setdefault(path, set()).update(headers)
         targets.add(path)
     for path in device.rglob("*"):
         if path.is_file() and path.suffix in (".c", ".h"):
@@ -402,13 +407,7 @@ def main() -> int:
         before = path.read_bytes()
         text = before.decode("utf-8", errors="surrogateescape")
         local: Counter = Counter()
-        # include map lookup, including resolved alias keys
-        headers = set(INCLUDES.get(rel, []))
-        if not headers:
-            for key, value in INCLUDES.items():
-                if resolve(device, key) == path:
-                    headers = set(value)
-                    break
+        headers = set(includes_by_path.get(path, ()))
         for pattern, header in GLOBAL_INCLUDE_RULES:
             if re.search(pattern, text):
                 headers.add(header)
