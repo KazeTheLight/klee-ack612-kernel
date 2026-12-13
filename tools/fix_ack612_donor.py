@@ -119,6 +119,41 @@ TOKEN_RENAMES = {
     },
 }
 
+# Content-driven rules: a log-derived map can only cover files that happened
+# to be reached before the previous build stopped. These scan every donor file
+# so newly reached files are covered in the same round, without another log.
+GLOBAL_INCLUDE_RULES = [
+    (r"\bof_(?:find_device_by_node|find_node_by_path|find_node_by_name|get_property|"
+     r"parse_phandle|node_put|match_node|match_ptr|device_get_match_data|"
+     r"property_read_bool|property_read_u32|property_read_u32_array|"
+     r"property_read_u64|property_for_each_u32)\b", "linux/of.h"),
+    (r"\b(?:platform_get_resource|platform_get_resource_byname|platform_get_irq|"
+     r"platform_set_drvdata|platform_get_drvdata|platform_driver_register|"
+     r"platform_driver_unregister|to_platform_driver|devm_platform_ioremap_resource)\b"
+     r"|\bstruct\s+platform_(?:device|driver)\b", "linux/platform_device.h"),
+    (r"\b(?:vmalloc|vfree|vzalloc|vmalloc_user|remap_vmalloc_range|kmalloc_large)\b",
+     "linux/vmalloc.h"),
+    (r"\b(?:spi_master_get_devdata|spi_controller_get_devdata|SPI_MASTER_)\b"
+     r"|\bstruct\s+spi_(?:master|controller)\b", "linux/spi/spi.h"),
+    (r"\b(?:asoc_rtd_to_cpu|asoc_substream_to_rtd|asoc_rtd_to_codec)\b", "sound/soc.h"),
+    (r"\b(?:register_shrinker|unregister_shrinker)\b", "linux/shrinker.h"),
+    (r"\b(?:tee_get_drvdata|tee_device_unregister|tee_shm_pool_free|"
+     r"tee_session_calc_client_uuid)\b", "linux/tee_drv.h"),
+    (r"\b(?:MAX_ORDER|page_mapcount_reset|follow_pfn)\b|\bstruct\s+min_heap\b", "linux/mm.h"),
+    (r"\btask_tgid_nr\b", "linux/sched.h"),
+    (r"\bdma_buf_get_each\b", "linux/dma-buf.h"),
+    (r"\b(?:devm_of_platform_populate|of_platform_populate)\b", "linux/of_platform.h"),
+]
+# Token renames that apply everywhere, not just to files in the first log.
+GLOBAL_RENAMES = {
+    "no_llseek": "noop_llseek",
+    "spi_master_get_devdata": "spi_controller_get_devdata",
+    "MIGRATE_SYNC_NO_COPY": "MIGRATE_SYNC_LIGHT",
+    "dev_base_lock": "device_lock",
+    "GPIOF_DIR_IN": "GPIOD_IN",
+    "SLAB_MEM_SPREAD": "0",
+}
+
 REMOVE_PARAM_TYPES = ("struct platform_device *", "struct cpufreq_policy *")
 
 
@@ -368,14 +403,22 @@ def main() -> int:
         text = before.decode("utf-8", errors="surrogateescape")
         local: Counter = Counter()
         # include map lookup, including resolved alias keys
-        headers = INCLUDES.get(rel)
-        if headers is None:
+        headers = set(INCLUDES.get(rel, []))
+        if not headers:
             for key, value in INCLUDES.items():
                 if resolve(device, key) == path:
-                    headers = value
+                    headers = set(value)
                     break
+        for pattern, header in GLOBAL_INCLUDE_RULES:
+            if re.search(pattern, text):
+                headers.add(header)
+        for old, new in GLOBAL_RENAMES.items():
+            n = text.count(old)
+            if n:
+                text = text.replace(old, new)
+                local["global_rename"] += n
         if headers:
-            text, n = ensure_includes(text, headers)
+            text, n = ensure_includes(text, sorted(headers))
             local["include"] += n
         text, n = rewrite_headers(text)
         local["header_rewrite"] += n
