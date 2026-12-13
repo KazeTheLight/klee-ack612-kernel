@@ -826,12 +826,17 @@ SEMANTIC_FIXES = {
          "\t\t(void)d->vd.tx.callback_param;",
          False),
     ],
-    # 6.12 bsg_setup_queue takes (dev, name, &limits, job_fn, ...). Build a
-    # zeroed queue_limits on the stack.
+    # 6.12 bsg_setup_queue takes 6 args (dev, name, &limits, job_fn,
+    # timeout_fn, ddjob_size): insert &lim and drop the donor's old `0,`
+    # timeout placeholder. Second pattern repairs the already-broken
+    # 7-arg form an earlier tool version produced on resumed workspaces.
     "drivers/ufs/mi_ufs/core/mi_ufs_bsg.c": [
         ("\tq = bsg_setup_queue(bsg_dev, dev_name(bsg_dev), ufs_bsg_request, NULL, 0,",
          "\tstruct queue_limits lim = {};\n"
-         "\tq = bsg_setup_queue(bsg_dev, dev_name(bsg_dev), &lim, ufs_bsg_request, NULL, 0,",
+         "\tq = bsg_setup_queue(bsg_dev, dev_name(bsg_dev), &lim, ufs_bsg_request, NULL,",
+         False),
+        ("\tq = bsg_setup_queue(bsg_dev, dev_name(bsg_dev), &lim, ufs_bsg_request, NULL, 0,",
+         "\tq = bsg_setup_queue(bsg_dev, dev_name(bsg_dev), &lim, ufs_bsg_request, NULL,",
          False),
     ],
     # pinctrl_gpio_direction_{input,output} take (gc, offset) in 6.12.
