@@ -196,6 +196,215 @@ GLOBAL_REGEX_RENAMES = [
 # Milestone 2: defer modules whose donor sources need a real internal API
 # port (optee/tee, apusys, geniezone, rps, vcodec). They stay in the source
 # tree and can be re-enabled by removing them from these lists.
+VENDOR_RAMDISK_ALLOW = {
+    "mrdump.ko",
+    "aee_aed.ko",
+    "monitor_hang.ko",
+    "mkp.ko",
+    "dbgtop-drm.ko",
+    "irq-dbg.ko",
+    "mtk_sync.ko",
+    "mtk_disp_notify.ko",
+    "log_store.ko",
+    "mtk_printk_ctrl.ko",
+    "nvmem_mtk-devinfo.ko",
+    "mtk_wdt.ko",
+    "timer-mediatek.ko",
+    "aee_hangdet.ko",
+    "sec-rng.ko",
+    "device-apc-common.ko",
+    "device-apc-mt6899.ko",
+    "mtk-mbox-mailbox.ko",
+    "tinysys-scmi.ko",
+    "wlan_page_pool.ko",
+    "pinctrl-mtk-v2.ko",
+    "pinctrl-mt6899.ko",
+    "mtk_iommu_util.ko",
+    "iommu_debug.ko",
+    "iommu_secure.ko",
+    "mtk_iommu.ko",
+    "mm-fake-engine.ko",
+    "system_heap.ko",
+    "mtk-scpsys.ko",
+    "clk-common.ko",
+    "clk-fmeter-mt6899.ko",
+    "vcp_status.ko",
+    "vcp.ko",
+    "mtk-dvfsrc-regulator.ko",
+    "mtk-emi.ko",
+    "mtk-dvfsrc.ko",
+    "mtk-hw-semaphore.ko",
+    "clk-mt6899.ko",
+    "clk-mt6899-adsp.ko",
+    "clk-mt6899-cam.ko",
+    "clk-mt6899-img.ko",
+    "clk-mt6899-mmsys.ko",
+    "clk-mt6899-peri.ko",
+    "clk-mt6899-mdpsys.ko",
+    "clk-mt6899-vcodec.ko",
+    "clk-mt6899-infracfg_ao.ko",
+    "mtk-scpsys-mt6899.ko",
+    "mtk-scpsys-bringup.ko",
+    "clk-bringup.ko",
+    "clk-chk-mt6899.ko",
+    "pd-chk-mt6899.ko",
+    "mtk-pmic-wrap.ko",
+    "mtk-spmi-pmic.ko",
+    "spmi-mtk-pmif.ko",
+    "mt6315-regulator.ko",
+    "mt6316-regulator.ko",
+    "mt6363-regulator.ko",
+    "mt6368-regulator.ko",
+    "mt6681-regulator.ko",
+    "pinctrl-mtk-common-v2_debug.ko",
+    "mt6899_dcm.ko",
+    "mtk_dcm.ko",
+    "mtk-dvfsrc-helper.ko",
+    "mtk-dvfsrc-devfreq.ko",
+    "mtk_dramc.ko",
+    "mtk-smi.ko",
+    "mtk-smi-dbg.ko",
+    "mtk-icc-core.ko",
+    "mtk-mmdvfs-ftrace.ko",
+    "mtk-mmdvfs-v3.ko",
+    "mtk-mmdvfs.ko",
+    "mtk-mmdvfs-debug.ko",
+    "mmqos-common.ko",
+    "mmqos-mt6899.ko",
+    "mtk-mmdebug-vcp.ko",
+    "mtk-cmdq-drv-ext.ko",
+    "cmdq-platform-mt6899.ko",
+    "mtk-mml.ko",
+    "mtk-mml-mt6899.ko",
+    "mdp_drv_dummy.ko",
+    "rt4831a_drv.ko",
+    "mtk_panel_ext.ko",
+    "panel-p10-36-02-0a-dsc-vdo.ko",
+    "panel-p10-42-02-0b-dsc-vdo.ko",
+    "mtk-afe-external.ko",
+    "drm_dma_helper.ko",
+    "drm_display_helper.ko",
+    "mediatek-drm.ko",
+    "mtk_dpc_v1.ko",
+    "mtk_vdisp_v1.ko",
+    "aee_rs.ko",
+    "mmprofile.ko",
+    "mme.ko",
+    "mtk-uart-apdma.ko",
+    "8250_mtk.ko",
+    "mt6685-core.ko",
+    "mt6685-audclk.ko",
+    "mt6681-core.ko",
+    "mt6681-auxadc.ko",
+    "nvmem-mt6681-efuse.ko",
+    "clkbuf.ko",
+    "ffa_v11.ko",
+    "teeperf.ko",
+    "mitee.ko",
+    "mtk-spmi-pmic-adc.ko",
+    "mtk-spmi-pmic-debug.ko",
+    "mca_event.ko",
+    "mca_sysfs.ko",
+    "mca_log.ko",
+    "mca_charge_mievent.ko",
+    "phy-mtk-xsphy.ko",
+    "xhci-mtk-hcd-v2.ko",
+    "mtu3.ko",
+    "usb_boost.ko",
+    "mux_switch.ko",
+    "ps5170.ko",
+    "usb_dp_selector.ko",
+    "cqhci.ko",
+    "mtk-mmc-dbg.ko",
+    "mtk-mmc.ko",
+    "phy-mtk-ufs.ko",
+    "rpmb.ko",
+    "rpmb-mtk.ko",
+    "ufs-mediatek-mod.ko",
+    "ufs-mediatek-dbg.ko",
+    "blocktag.ko",
+    "pidmap.ko",
+    "mtk-pmic-keys.ko",
+    "mtk-i3c-i2c-wrap.ko",
+    "i2c-mt65xx.ko",
+    "mi_i2c-dev.ko",
+    "mtk-i3c-master-mt69xx.ko",
+    "mtk_dramc.ko",
+    "spi-mt65xx.ko",
+    "mt6375.ko",
+    "extdev_io_class.ko",
+    "rt4803.ko",
+    "rt5133-regulator.ko",
+    "rt6160-regulator.ko",
+    "rtc-mt6685.ko",
+    "industrialio-triggered-buffer.ko",
+    "kfifo_buf.ko",
+    "mt6375-adc.ko",
+    "mt6375-auxadc.ko",
+    "adapter_class.ko",
+    "charger_class.ko",
+    "mtk_charger_algorithm_class.ko",
+    "mt6375-charger.ko",
+    "pd_dbg_info.ko",
+    "tcpc_class.ko",
+    "tcpc_mt6375.ko",
+    "mtk_chg_type_det.ko",
+    "mtk_pd_adapter.ko",
+    "mtk_pep40.ko",
+    "mtk_pep45.ko",
+    "mtk_pd_charging.ko",
+    "mtk_pep20.ko",
+    "mtk_pep.ko",
+    "bq28z610.ko",
+    "hl7603.ko",
+    "sc8585_charger.ko",
+    "pd_single_cp_manager.ko",
+    "mtk_charger_framework.ko",
+    "rt_pd_manager.ko",
+    "mt6375-battery.ko",
+    "pwm-mtk-disp.ko",
+    "phy-mtk-pcie.ko",
+    "pcie-mediatek-gen3.ko",
+    "mtk_bp_thl.ko",
+    "leds-mtk.ko",
+    "leds-color21024.ko",
+    "leds-mtk-disp.ko",
+    "leds-mtk-pwm.ko",
+    "extcon-mtk-usb.ko",
+    "tcpci_late_sync.ko",
+    "mtk-mminfra-debug.ko",
+    "mtk-mminfra-imax.ko",
+    "mtk_battery_manager.ko",
+    "pmic_lbat_service.ko",
+    "pmic_lvsys_notify.ko",
+    "reset-ti-syscon.ko",
+    "adsp.ko",
+    "mtk_slbc.ko",
+    "slbc_ipi.ko",
+    "slbc_trace.ko",
+    "arm_dsu_pmu.ko",
+    "mtk-swpm-perf-arm-pmu.ko",
+    "emi.ko",
+    "emi-mpu.ko",
+    "smpu.ko",
+    "smpu-hook-v1.ko",
+    "emi-slb.ko",
+    "slc-parity.ko",
+    "usb_meta.ko",
+    "mediatek-cpufreq-hw.ko",
+    "bus-parity.ko",
+    "mtk-socinfo.ko",
+    "last_bus.ko",
+    "dbg_error_flag.ko",
+    "cache-parity.ko",
+    "systracker.ko",
+    "nxp_i2c.ko",
+    "p73.ko",
+    "tms_device_modules.ko",
+    "zsmalloc.ko",
+    "zram.ko",
+}
+
 DEFER_MARKER = "# ack612: milestone 2 defer internal-API modules"
 DEFER_KLEAF_LABELS = [
     "//vendor/xiaomi/proprietary/mitee_drv:mitee",
@@ -529,7 +738,7 @@ def patch_extra_defer(device: Path) -> dict:
     """Append an idempotent Starlark block that drops deferred modules."""
     bzl = device / "kernel/kleaf/mgk_64.bzl"
     if not bzl.is_file():
-        raise FileNotFoundError(bzl)
+        return {"status": "no-bzl"}
     text = bzl.read_text(encoding="utf-8")
     if DEFER_MARKER in text:
         return {"status": "already-applied"}
@@ -558,6 +767,57 @@ def patch_extra_defer(device: Path) -> dict:
     return {"status": "applied", "kleaf_labels": len(labels),
             "device_paths": len(paths),
             "missing_paths": [x for x in DEFER_DEVICE_PATHS if x not in text]}
+
+
+
+MINIMAL_MARKER = "# ack612: milestone 3 minimal boot, vendor_ramdisk allowlist"
+
+
+def patch_minimal_defer(device: Path) -> dict:
+    """Defer every module outside the vendor_ramdisk allowlist."""
+    bzl = device / "kernel/kleaf/mgk_64.bzl"
+    if not bzl.is_file():
+        return {"status": "no-bzl"}
+    text = bzl.read_text(encoding="utf-8")
+    if MINIMAL_MARKER in text:
+        return {"status": "already-applied"}
+    paths = sorted(set(re.findall(r'"([^"\n]+\.ko)"', text)))
+    labels = sorted(set(re.findall(r'"(//vendor/[^"\n]+:[^"\n]+)"', text)))
+
+    def allowed(name: str) -> bool:
+        return name in VENDOR_RAMDISK_ALLOW
+
+    keep_paths = [x for x in paths if allowed(Path(x).name)]
+    drop_paths = [x for x in paths if not allowed(Path(x).name)]
+    keep_labels, drop_labels = [], []
+    for label in labels:
+        target = label.rsplit(":", 1)[-1]
+        (keep_labels if allowed(target) else drop_labels).append(label)
+
+    lines = ["", MINIMAL_MARKER, "_ack612_min_keep = ["]
+    lines += [f'    "{x}",' for x in keep_paths]
+    lines += ["]", "_ack612_min_drop_device = ["]
+    lines += [f'    "{x}",' for x in drop_paths]
+    lines += ["]", "_ack612_min_drop_kleaf = ["]
+    lines += [f'    "{x}",' for x in drop_labels]
+    lines += ["]", "def _ack612_minimal_modules():",
+              "    for _lst in [" + ", ".join(DEFER_KLEAF_LISTS) + "]:",
+              "        for _item in _ack612_min_drop_kleaf:",
+              "            if _item in _lst:",
+              "                _lst.remove(_item)",
+              "    for _lst in [" + ", ".join(DEFER_DEVICE_LISTS) + "]:",
+              "        for _item in _ack612_min_drop_device:",
+              "            if _item in _lst:",
+              "                _lst.remove(_item)",
+              "    for _d in [" + ", ".join(DEFER_PLATFORM_DICTS) + "]:",
+              "        for _item in _ack612_min_drop_device:",
+              "            if _item in _d:",
+              "                _d.pop(_item, None)",
+              "", "_ack612_minimal_modules()", ""]
+    bzl.write_text(text.rstrip("\n") + "\n" + "\n".join(lines), encoding="utf-8")
+    return {"status": "applied", "kept_paths": len(keep_paths),
+            "dropped_paths": len(drop_paths),
+            "dropped_kleaf_labels": len(drop_labels)}
 
 
 def main() -> int:
@@ -646,6 +906,8 @@ def main() -> int:
                       f"{len(details)} changed, {skipped} cached", flush=True)
 
     defer_report = patch_extra_defer(device)
+    minimal_report = patch_minimal_defer(device)
+    print(f"[fix] minimal defer: {json.dumps(minimal_report)}", flush=True)
     print(f"[fix] defer: {json.dumps(defer_report)}", flush=True)
 
     report = {
@@ -657,6 +919,7 @@ def main() -> int:
         "details": details,
         "skipped_cached": skipped,
         "deferred_modules": defer_report,
+        "minimal_defer": minimal_report,
         "unresolved_include_paths": unresolved,
         "note": "Mechanically safe transforms only; semantic ports are listed in the handoff doc.",
     }
