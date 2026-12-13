@@ -173,6 +173,19 @@ GLOBAL_RENAMES = {
     "SLAB_MEM_SPREAD": "0",
 }
 
+# Regex rewrites applied to every donor file. Thermal zone struct became
+# opaque in 6.12: drivers must use the exported accessors instead of fields.
+GLOBAL_REGEX_RENAMES = [
+    (r"\b(tz|tzd|tzdev)->devdata\b", r"thermal_zone_device_priv(\1)"),
+    (r"\b(tz|tzd|tzdev)->type\b", r"thermal_zone_device_type(\1)"),
+    (r"\b(tz|tzd|tzdev)->id\b", r"thermal_zone_device_id(\1)"),
+    (r"\b(tz|tzd|tzdev)->ops->get_temp\(\s*(?:tz|tzd|tzdev)\s*,\s*&(\w+)\s*\)",
+     r"thermal_zone_get_temp(\1, &\2)"),
+    (r"(?m)^(\s*)const\s+int\s+(\w+\s*\()", r"\1int \2"),
+    (r"extern const char \*const\b", "extern const char *"),
+    (r"\bret\s*=\s*dma_set_max_seg_size\(", "dma_set_max_seg_size("),
+]
+
 REMOVE_PARAM_TYPES = ("struct platform_device *", "struct cpufreq_policy *")
 
 
@@ -467,6 +480,9 @@ def main() -> int:
             if n:
                 text = text.replace(old, new)
                 local["global_rename"] += n
+        for pattern, repl in GLOBAL_REGEX_RENAMES:
+            text, n = re.subn(pattern, repl, text)
+            local["global_regex"] += n
         if headers:
             text, n = ensure_includes(text, sorted(headers))
             local["include"] += n
