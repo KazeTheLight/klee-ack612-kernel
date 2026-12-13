@@ -740,8 +740,8 @@ def build_prefilter() -> re.Pattern[bytes]:
 
 
 def process_file(path: Path, rel: str, headers: set[str], cached_sig,
-                 dry_run: bool, prefilter: re.Pattern[bytes],
-                 always: bool):
+                 always: bool, dry_run: bool,
+                 prefilter: re.Pattern[bytes]):
     """Return (status, rel, signature, local_stats, detail)."""
     stat = path.stat()
     sig = [stat.st_mtime_ns, stat.st_size]
