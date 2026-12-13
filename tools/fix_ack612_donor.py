@@ -155,6 +155,11 @@ GLOBAL_INCLUDE_RULES = [
     (r"\btask_tgid_nr\b", "linux/sched.h"),
     (r"\bdma_buf_get_each\b", "linux/dma-buf.h"),
     (r"\b(?:devm_of_platform_populate|of_platform_populate)\b", "linux/of_platform.h"),
+    # Broad fallbacks: any of_/platform_ helper implies its header. Including
+    # an extra header is harmless; a missing one is a build error.
+    (r"\bof_[a-zA-Z0-9_]+\s*\(", "linux/of.h"),
+    (r"\bplatform_[a-zA-Z0-9_]+\s*\(", "linux/platform_device.h"),
+    (r"\bdevm_platform_[a-zA-Z0-9_]+\s*\(", "linux/platform_device.h"),
 ]
 # Token renames that apply everywhere, not just to files in the first log.
 GLOBAL_RENAMES = {
@@ -188,9 +193,10 @@ GLOBAL_REGEX_RENAMES = [
     (r"\b(tz|tzd|tzdev)->id\b", r"thermal_zone_device_id(\1)"),
     (r"\b(tz|tzd|tzdev)->ops->get_temp\(\s*(?:tz|tzd|tzdev)\s*,\s*&(\w+)\s*\)",
      r"thermal_zone_get_temp(\1, &\2)"),
-    (r"(?m)^(\s*)const\s+int\s+(\w+\s*\()", r"\1int \2"),
-    (r"extern const char \*const\b", "extern const char *"),
-    (r"\bret\s*=\s*dma_set_max_seg_size\(", "dma_set_max_seg_size("),
+    (r"\bconst\s+char\s*\*const\b", "const char *"),
+    (r"(?m)^(\s*)const\s+(int|long|unsigned|u32|u64|bool)\s+(\w+\s*\()",
+     r"\1\2 \3"),
+    (r"(?m)^(\s*)\w+\s*=\s*dma_set_max_seg_size\(", r"\1dma_set_max_seg_size("),
     (r"\bMAX_ORDER\b", "MAX_PAGE_ORDER"),
     (r"\bDMA_BIT_MASK\(64\)", "~0ULL"),
     (r"cache_enabled\s*=\s*!!test_bit\(QUEUE_FLAG_WC,[^;]*;", "cache_enabled = false;"),
@@ -648,7 +654,29 @@ SEMANTIC_FIXES = {
          r"\1.usb_types = 0; for (int ack612_i = 0; ack612_i < (int)ARRAY_SIZE(\2); ack612_i++) \1.usb_types |= BIT(\2[ack612_i]);", True),
         (r"(\w+(?:->|\.)\w+)\.num_usb_types\s*=\s*ARRAY_SIZE\([^)]*\)\s*;\s*", "", True),
         (r"\.num_usb_types\s*=\s*ARRAY_SIZE\([^)]*\)\s*,\s*", "", True),
+        (r"(\.usb_types\s*=\s*)\w+\s*,", r"\1 0,", True),
         (r"(\w+(?:->|\.)\w*)\.num_usb_types\b", "ARRAY_SIZE(charger_psy_usb_types)", True),
+    ],
+    "drivers/power/supply/mt6375-charger.c": [
+        (r"\.num_usb_types\s*=\s*ARRAY_SIZE\([^)]*\)\s*,\s*", "", True),
+        (r"(\.usb_types\s*=\s*)\w+\s*,", r"\1 0,", True),
+        (r"(\w+(?:->|\.)\w+)\.num_usb_types\s*=\s*ARRAY_SIZE\([^)]*\)\s*;\s*", "", True),
+    ],
+    # 6.12 genpd dropped opp_to_performance_state; the donor callback takes
+    # an opp pointer, not a perf-state value. Drop the assignment for the
+    # minimal boot (perf-state mapping is a later port).
+    "drivers/soc/mediatek/mtk-scpsys.c": [
+        (r"genpd->set_performance_state\s*=\s*[^;]*;",
+         "/* ack612: genpd perf-state callback removed */", True),
+    ],
+    "drivers/soc/mediatek/mtk-scpsys-dummy.c": [
+        (r"genpd->set_performance_state\s*=\s*[^;]*;",
+         "/* ack612: genpd perf-state callback removed */", True),
+    ],
+    # 6.12 of_property_for_each_u32 takes (np, propname, value).
+    "drivers/gpu/drm/mediatek/mml/mtk-mml-sys.c": [
+        (r"of_property_for_each_u32\(\s*(\w+),\s*\"([^\"]+)\",\s*\w+,\s*\w+,\s*(\w+)\s*\)",
+         'of_property_for_each_u32(\\1, "\\2", \\3)', True),
     ],
     # spi_device.master was renamed to controller in 6.12, any variable name.
     "drivers/spi/spi-mt65xx.c": [
