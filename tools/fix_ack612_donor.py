@@ -146,6 +146,7 @@ GLOBAL_INCLUDE_RULES = [
     (r"\bstruct\s+min_heap\b", "linux/min_heap.h"),
     (r"\b(?:page_mapcount_reset|follow_pfn)\b", "linux/mm.h"),
     (r"\bstruct\s+iommu_fault_event\b", "linux/iommu.h"),
+    (r"\bstruct\s+thermal_zone_device\b", "linux/thermal.h"),
     (r"\btask_tgid_nr\b", "linux/sched.h"),
     (r"\bdma_buf_get_each\b", "linux/dma-buf.h"),
     (r"\b(?:devm_of_platform_populate|of_platform_populate)\b", "linux/of_platform.h"),
@@ -154,6 +155,15 @@ GLOBAL_INCLUDE_RULES = [
 GLOBAL_RENAMES = {
     # spi_master was renamed to spi_controller in newer kernels.
     "struct spi_master": "struct spi_controller",
+    "spi->master": "spi->controller",
+    "client->master": "client->controller",
+    "SPI_MASTER_HALF_DUPLEX": "SPI_CONTROLLER_HALF_DUPLEX",
+    # 6.12 renamed asoc_* helpers to snd_soc_* and removed snd_printk.
+    "asoc_rtd_to_cpu": "snd_soc_rtd_to_cpu",
+    "asoc_substream_to_rtd": "snd_soc_substream_to_rtd",
+    "asoc_rtd_to_codec": "snd_soc_rtd_to_codec",
+    "#define AUD_LOG_W(format, args...) snd_printk(format, ##args)":
+        "#define AUD_LOG_W(format, args...) pr_warn(format, ##args)",
     "no_llseek": "noop_llseek",
     "spi_master_get_devdata": "spi_controller_get_devdata",
     "MIGRATE_SYNC_NO_COPY": "MIGRATE_SYNC_LIGHT",
