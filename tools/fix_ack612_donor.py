@@ -124,7 +124,9 @@ TOKEN_RENAMES = {
 # to be reached before the previous build stopped. These scan every donor file
 # so newly reached files are covered in the same round, without another log.
 GLOBAL_INCLUDE_RULES = [
-    (r"\bof_(?:find_device_by_node|find_node_by_path|find_node_by_name|get_property|"
+    # of_find_device_by_node moved out of of.h into of_platform.h in 6.x.
+    (r"\bof_find_device_by_node\b", "linux/of_platform.h"),
+    (r"\bof_(?:find_node_by_path|find_node_by_name|get_property|"
      r"parse_phandle|node_put|match_node|match_ptr|device_get_match_data|"
      r"property_read_bool|property_read_u32|property_read_u32_array|"
      r"property_read_u64|property_for_each_u32)\b", "linux/of.h"),
@@ -140,13 +142,18 @@ GLOBAL_INCLUDE_RULES = [
     (r"\b(?:register_shrinker|unregister_shrinker)\b", "linux/shrinker.h"),
     (r"\b(?:tee_get_drvdata|tee_device_unregister|tee_shm_pool_free|"
      r"tee_session_calc_client_uuid)\b", "linux/tee_drv.h"),
-    (r"\b(?:MAX_ORDER|page_mapcount_reset|follow_pfn)\b|\bstruct\s+min_heap\b", "linux/mm.h"),
+    (r"\bMAX_ORDER\b", "linux/mmzone.h"),
+    (r"\bstruct\s+min_heap\b", "linux/min_heap.h"),
+    (r"\b(?:page_mapcount_reset|follow_pfn)\b", "linux/mm.h"),
+    (r"\bstruct\s+iommu_fault_event\b", "linux/iommu.h"),
     (r"\btask_tgid_nr\b", "linux/sched.h"),
     (r"\bdma_buf_get_each\b", "linux/dma-buf.h"),
     (r"\b(?:devm_of_platform_populate|of_platform_populate)\b", "linux/of_platform.h"),
 ]
 # Token renames that apply everywhere, not just to files in the first log.
 GLOBAL_RENAMES = {
+    # spi_master was renamed to spi_controller in newer kernels.
+    "struct spi_master": "struct spi_controller",
     "no_llseek": "noop_llseek",
     "spi_master_get_devdata": "spi_controller_get_devdata",
     "MIGRATE_SYNC_NO_COPY": "MIGRATE_SYNC_LIGHT",
