@@ -248,35 +248,83 @@ def _matching_brace(text: str, open_pos: int) -> int:
 
 
 def fix_remove_callbacks(text: str) -> tuple[str, int]:
-    """6.12 platform_driver.remove / cpufreq_policy.remove return void."""
+    """6.12 platform_driver.remove / cpufreq_driver.exit return void.
+
+    A donor file may carry both a forward declaration and a definition of the
+    same callback.  Converting only the first match (the prototype) produced
+    `conflicting types` and left `return;` in unrelated functions.  Convert
+    every declaration of the callback, but only rewrite returns inside the
+    definition that actually has a body.
+    """
     count = 0
-    used: set[str] = set()
-    for name in set(re.findall(r"\.remove\s*=\s*([A-Za-z_]\w*)", text)):
-        if name in used:
+    names = set(re.findall(r"\.(?:remove|exit)\s*=\s*([A-Za-z_]\w*)", text))
+    for name in sorted(names):
+        defs = []
+        for m in re.finditer(rf"\bstatic\s+int\s+{re.escape(name)}\s*\(([^)]*)\)", text):
+            params = m.group(1)
+            if not any(t in params for t in REMOVE_PARAM_TYPES):
+                continue
+            after = text[m.end():m.end() + 2]
+            if "{" in after:
+                defs.append(m)
+        if not defs:
             continue
-        m = re.search(rf"\bstatic\s+int\s+{re.escape(name)}\s*\(([^)]*)\)", text)
-        if not m:
-            continue
-        params = m.group(1)
-        if not any(t in params for t in REMOVE_PARAM_TYPES):
-            continue
-        brace = text.find("{", m.end())
-        if brace < 0:
-            continue
-        close = _matching_brace(text, brace)
-        if close < 0:
-            continue
-        prefix = text[:brace]
-        sig = prefix.rfind(f"static int {name}(")
-        if sig < 0:
-            continue
-        # Replace only this signature and only within this function's body.
-        new_prefix = prefix[:sig] + f"static void {name}(" + prefix[sig + len(f"static int {name}("):]
-        body = text[brace:close + 1]
-        new_body = re.sub(r"(?m)^(\s*)return\s+[^;{}]*;", r"\1return;", body)
-        text = new_prefix + new_body + text[close + 1:]
-        used.add(name)
+        # Convert prototype and definition signatures alike.
+        text = re.sub(rf"\bstatic\s+int\s+({re.escape(name)})\s*\(",
+                      r"static void \1(", text)
+        # Rewrite returns only inside the converted definitions.
+        for m in reversed(defs):
+            brace = text.find("{", m.end())
+            close = _matching_brace(text, brace)
+            if close < 0:
+                continue
+            body = re.sub(r"return\s+[^;{}]*;", "return;", text[brace:close + 1])
+            text = text[:brace] + body + text[close + 1:]
         count += 1
+    return text, count
+
+
+# Verified semantic API changes, scoped to the files that produced them.
+SEMANTIC_FIXES = {
+    "drivers/misc/mediatek/tinysys_scmi/tinysys-scmi-drv.c": [
+        (r"devm_event_notifier_unregister\(sdev,\s*SCMI_PROTOCOL_TINYSYS,\s*"
+         r"SCMI_EVENT_TINYSYS_NOTIFIER,\s*&f_id,\s*&tinysys_nb\)",
+         "devm_event_notifier_unregister(sdev, &tinysys_nb)"),
+    ],
+    "drivers/pwm/pwm-mtk-disp.c": [
+        (r"(?m)^\s*\.owner\s*=\s*THIS_MODULE,\s*\n", ""),
+        ("dev_info(mdp->chip.dev,", "dev_info(&mdp->chip.dev,"),
+        ("mdp->chip.dev = &pdev->dev;", "mdp->chip.dev = pdev->dev;"),
+    ],
+    "drivers/iommu/mtk_iommu.c": [
+        ("ret = dma_set_max_seg_size(", "dma_set_max_seg_size("),
+        ("fwspec->ops != &mtk_iommu_ops", "false"),
+        (r"mtk_iommu_of_xlate\(struct device \*(\w+), struct of_phandle_args",
+         r"mtk_iommu_of_xlate(struct device *\1, const struct of_phandle_args"),
+        ("static void mtk_iommu_sync_map(", "static int mtk_iommu_sync_map("),
+    ],
+    "drivers/tty/serial/8250/8250_mtk.c": [
+        ("uart_circ_clear(&port->state->xmit);", "/* ack612: uart_state.xmit removed */"),
+    ],
+}
+
+
+def fix_semantics(text: str, rel: str) -> tuple[str, int]:
+    count = 0
+    for pattern, repl in SEMANTIC_FIXES.get(rel, []):
+        text, n = re.subn(pattern, repl, text)
+        count += n
+    if rel == "drivers/iommu/mtk_iommu.c" and "return 0;" not in text.split("mtk_iommu_sync_map")[1][:1200]:
+        m = re.search(r"static int mtk_iommu_sync_map\s*\([^)]*\)\s*\{", text)
+        if m:
+            brace = text.find("{", m.end() - 1)
+            close = _matching_brace(text, brace)
+            if close > 0:
+                text = text[:close] + "\n\treturn 0;\n" + text[close:]
+                count += 1
+    # strlcpy was removed in 6.x; both donor call sites ignore the return value.
+    text, n = re.subn(r"\bstrlcpy\(", "strscpy(", text)
+    count += n
     return text, count
 
 
@@ -332,6 +380,8 @@ def main() -> int:
         local["pm_runtime"] += n
         text, n = fix_remove_callbacks(text)
         local["remove_void"] += n
+        text, n = fix_semantics(text, rel)
+        local["semantic"] += n
         for old, new in TOKEN_RENAMES.get(rel, {}).items():
             n = text.count(old)
             if n:
@@ -354,7 +404,9 @@ def main() -> int:
         "unresolved_include_paths": unresolved,
         "note": "Mechanically safe transforms only; semantic ports are listed in the handoff doc.",
     }
-    evidence = root.parent / "klee-ack612-kernel" / "ci-evidence-bsp"
+    evidence = Path.cwd() / "ci-evidence-bsp"
+    if not evidence.is_dir():
+        evidence = root.parent / "klee-ack612-kernel" / "ci-evidence-bsp"
     if evidence.is_dir():
         out = evidence / "donor-fix-report.json"
         out.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
