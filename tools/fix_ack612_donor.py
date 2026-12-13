@@ -17,6 +17,7 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 import re
@@ -393,6 +394,8 @@ def main() -> int:
     ap.add_argument("--root", default=os.environ.get("KERNEL_ROOT", ""),
                     help="bsp workspace root (default: $KERNEL_ROOT)")
     ap.add_argument("--dry-run", action="store_true")
+    ap.add_argument("--no-cache", action="store_true",
+                    help="ignore the mtime/size skip cache and read every file")
     args = ap.parse_args()
     root = Path(args.root).expanduser()
     device = root / "kernel_device_modules-6.6"
@@ -400,7 +403,24 @@ def main() -> int:
         print(f"ERROR: not a bsp workspace: {device}", file=sys.stderr)
         return 2
 
+    evidence = Path.cwd() / "ci-evidence-bsp"
+    if not evidence.is_dir():
+        evidence = root.parent / "klee-ack612-kernel" / "ci-evidence-bsp"
+    cache_path = evidence / "donor-fix-cache.json"
+    tool_key = "_tool"
+    tool_sig = hashlib.sha256(Path(__file__).read_bytes()).hexdigest()
+    cache: dict = {}
+    if not args.no_cache and cache_path.is_file():
+        try:
+            loaded = json.loads(cache_path.read_text(encoding="utf-8"))
+            if isinstance(loaded, dict) and loaded.get(tool_key) == tool_sig:
+                cache = loaded
+        except (OSError, ValueError):
+            pass
+    cache[tool_key] = tool_sig
+
     stats: Counter = Counter()
+    skipped = 0
     details: dict[str, dict] = {}
     unresolved = []
 
@@ -429,7 +449,12 @@ def main() -> int:
         if index % 100 == 0 or index == len(ordered):
             print(f"[fix] {index}/{len(ordered)} files, "
                   f"{time.monotonic() - started:.1f}s, "
-                  f"{len(details)} changed", flush=True)
+                  f"{len(details)} changed, {skipped} cached", flush=True)
+        stat = path.stat()
+        signature = [stat.st_mtime_ns, stat.st_size]
+        if not args.no_cache and cache.get(rel) == signature:
+            skipped += 1
+            continue
         before = path.read_bytes()
         text = before.decode("utf-8", errors="surrogateescape")
         local: Counter = Counter()
@@ -468,6 +493,9 @@ def main() -> int:
             details[rel] = {k: v for k, v in local.items() if v}
             if not args.dry_run:
                 path.write_bytes(after)
+                stat = path.stat()
+                signature = [stat.st_mtime_ns, stat.st_size]
+        cache[rel] = signature
 
     report = {
         "tool": "fix_ack612_donor.py",
@@ -476,17 +504,19 @@ def main() -> int:
         "stats": dict(stats),
         "files_changed": len(details),
         "details": details,
+        "skipped_cached": skipped,
         "unresolved_include_paths": unresolved,
         "note": "Mechanically safe transforms only; semantic ports are listed in the handoff doc.",
     }
-    evidence = Path.cwd() / "ci-evidence-bsp"
-    if not evidence.is_dir():
-        evidence = root.parent / "klee-ack612-kernel" / "ci-evidence-bsp"
     if evidence.is_dir():
         out = evidence / "donor-fix-report.json"
         out.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
+        if not args.dry_run:
+            cache_path.write_text(json.dumps(cache, separators=(",", ":")),
+                                  encoding="utf-8")
         print(f"report: {out}")
     print(json.dumps({"stats": dict(stats), "files_changed": len(details),
+                      "skipped_cached": skipped,
                       "unresolved": unresolved}, indent=2))
     print(f"[fix] done in {time.monotonic() - started:.1f}s "
           f"({'dry-run' if args.dry_run else 'written'})", flush=True)
