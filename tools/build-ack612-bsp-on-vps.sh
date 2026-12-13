@@ -35,7 +35,14 @@ REPO_SLUG="KazeTheLight/klee-ack612-kernel"
 REPO_URL="https://github.com/${REPO_SLUG}.git"
 WORKDIR="${WORKDIR:-${HOME}/klee-ack612-kernel}"
 RUNNER_TEMP="${RUNNER_TEMP:-${HOME}/klee-runner-tmp}"
-KERNEL_ROOT="${KERNEL_ROOT:-${RUNNER_TEMP}/ack612-bsp}"
+case "${KERNEL_ROOT:-}" in
+  "${RUNNER_TEMP}/ack612-bsp"|"${RUNNER_TEMP}/ack612-bsp/"*) ;;
+  "")
+    KERNEL_ROOT="${RUNNER_TEMP}/ack612-bsp" ;;
+  *)
+    echo "WARN: ignoring preset KERNEL_ROOT=${KERNEL_ROOT} (not an ack612-bsp workspace; likely leftover micode session)" >&2
+    KERNEL_ROOT="${RUNNER_TEMP}/ack612-bsp" ;;
+esac
 MODE="${MODE:-build}"
 BRANCH="${BRANCH:-main}"
 MIN_FREE_GB="${MIN_FREE_GB:-110}"
