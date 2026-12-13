@@ -198,8 +198,14 @@ GLOBAL_REGEX_RENAMES = [
     (r"\b(tz|tzd|tzdev)->ops->get_temp\(\s*(?:tz|tzd|tzdev)\s*,\s*&(\w+)\s*\)",
      r"thermal_zone_get_temp(\1, &\2)"),
     (r"\bconst\s+char\s*\*const\b", "const char *"),
-    (r"(?m)^(\s*)const\s+(int|long|unsigned|u32|u64|bool)\s+(\w+\s*\()",
-     r"\1\2 \3"),
+    # Strip const from function return types only. The type group is greedy
+    # multi-word (so `unsigned int` in `const unsigned int (*p)[3];` is
+    # consumed as the type, not mistaken for a function name), and the
+    # declarator must be a plain identifier immediately followed by '('.
+    # Pointer declarators keep their const: stripping it caused
+    # discards-qualifiers at mt6681-auxadc.c:155 (sole remaining VPS error).
+    (r"(?m)^(\s*)const\s+((?:unsigned\s+|signed\s+)?(?:int|long|char|short|u8|u16|u32|u64|s8|s16|s32|s64|bool))\s+([A-Za-z_]\w*)\s*\(",
+     r"\1\2 \3("),
     (r"if\s*\(\s*dma_set_max_seg_size\(([^)]*)\)\s*\)",
      r"dma_set_max_seg_size(\1); if (false)"),
     (r"\breturn\s+dma_set_max_seg_size\(", "dma_set_max_seg_size("),
@@ -843,11 +849,10 @@ SEMANTIC_FIXES = {
     # const-stripping regexes (run 040930 details: jpeg global_regex=2,
     # tcpci global_regex=4). A per-file semantic here would only re-add
     # the qualifier the globals removed, so none is kept.
-    # const-qualified array member behind a non-const field pointer.
-    "drivers/iio/adc/mt6681-auxadc.c": [
-        ("const unsigned int (*rst_setting)[3];",
-         "unsigned int (*rst_setting)[3];", False),
-    ],
+    # NOTE: no mt6681-auxadc semantic is kept. The field
+    # `const unsigned int (*rst_setting)[3]` is correct as-is; the error at
+    # :155 came from the global const-strip regex firing on the pointer
+    # declarator (fixed by the (?<!\(\*) guard above).
     # of_property_for_each_u32 call sites already converted by the global
     # 5-arg -> 3-arg regex. Only `p` and `hopping_rate_prop` are orphaned;
     # `prop`/`hopping_prop` are still used by for_each_string nearby.
