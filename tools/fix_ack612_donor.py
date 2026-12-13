@@ -105,6 +105,9 @@ HEADER_REWRITES = {
     "#include <mtk_qos_ipi.h>": '#include "mtk_qos_ipi.h"',
     "#include <mtk_qos_share.h>": '#include "mtk_qos_share.h"',
     "#include <drm/mediatek_drm.h>": '#include "drm/mediatek_drm.h"',
+    "#include <mtk_slbc_sram.h>": '#include "mtk_slbc_sram.h"',
+    "#include <slbc_ipi.h>": '#include "slbc_ipi.h"',
+    "#include <slbc_trace.h>": '#include "slbc_trace.h"',
 }
 
 # Token renames, scoped to the files that produced the diagnostic.
@@ -158,7 +161,10 @@ GLOBAL_RENAMES = {
     # spi_master was renamed to spi_controller in newer kernels.
     "struct spi_master": "struct spi_controller",
     "spi->master": "spi->controller",
+    "spidev->master": "spidev->controller",
     "client->master": "client->controller",
+    "devm_spi_register_master": "devm_spi_register_controller",
+    "spi_master_put": "spi_controller_put",
     "SPI_MASTER_HALF_DUPLEX": "SPI_CONTROLLER_HALF_DUPLEX",
     # 6.12 renamed asoc_* helpers to snd_soc_* and removed snd_printk.
     "asoc_rtd_to_cpu": "snd_soc_rtd_to_cpu",
@@ -389,14 +395,19 @@ def fix_semantics(text: str, rel: str) -> tuple[str, int]:
             if n:
                 text = text.replace(pattern, repl)
         count += n
-    if rel == "drivers/iommu/mtk_iommu.c" and "return 0;" not in text.split("mtk_iommu_sync_map")[1][:1200]:
+    if rel == "drivers/iommu/mtk_iommu.c":
         m = re.search(r"static int mtk_iommu_sync_map\s*\([^)]*\)\s*\{", text)
         if m:
             brace = text.find("{", m.end() - 1)
             close = _matching_brace(text, brace)
             if close > 0:
-                text = text[:close] + "\n\treturn 0;\n" + text[close:]
-                count += 1
+                body = text[brace:close + 1]
+                new_body, n = re.subn(r"(?m)^(\s*)return\s*;", r"\1return 0;", body)
+                count += n
+                if "return 0;" not in body:
+                    new_body = body[:-1] + "\n\treturn 0;\n}"
+                    count += 1
+                text = text[:brace] + new_body + text[close + 1:]
     # strlcpy was removed in 6.x; both donor call sites ignore the return value.
     text, n = re.subn(r"\bstrlcpy\(", "strscpy(", text)
     count += n
