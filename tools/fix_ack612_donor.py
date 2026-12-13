@@ -17,6 +17,7 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import concurrent.futures
 import hashlib
 import json
 import os
@@ -402,6 +403,76 @@ def fix_semantics(text: str, rel: str) -> tuple[str, int]:
     return text, count
 
 
+def build_prefilter() -> re.Pattern[bytes]:
+    """Cheap byte-level gate: skip files that cannot contain any transform."""
+    tokens = [b"__assign_str", b"DRM_UNLOCKED", b"pm_runtime_get_if_active",
+              b".remove", b".exit", b"strlcpy", b"asm/unaligned.h",
+              b"tee_drv.h", b"slbc.h", b"slbc_ops.h", b"mtk_qos_ipi.h",
+              b"mtk_qos_share.h", b"drm/mediatek_drm.h", b"mtk_slbc_sram.h",
+              b"slbc_ipi.h", b"slbc_trace.h", b"tz->", b"tzd->", b"tzdev->",
+              b"const int ", b"extern const char *const",
+              b"dma_set_max_seg_size"]
+    for pattern, _ in GLOBAL_INCLUDE_RULES:
+        tokens.append(pattern.encode("ascii"))
+    for old in GLOBAL_RENAMES:
+        tokens.append(re.escape(old).encode("ascii"))
+    return re.compile(b"|".join(tokens))
+
+
+def process_file(path: Path, rel: str, headers: set[str], cached_sig,
+                 dry_run: bool, prefilter: re.Pattern[bytes],
+                 always: bool):
+    """Return (status, rel, signature, local_stats, detail)."""
+    stat = path.stat()
+    sig = [stat.st_mtime_ns, stat.st_size]
+    if cached_sig == sig:
+        return "cached", rel, sig, Counter(), None
+    before = path.read_bytes()
+    if not always and not prefilter.search(before):
+        return "noop", rel, sig, Counter(), None
+    text = before.decode("utf-8", errors="surrogateescape")
+    local: Counter = Counter()
+    for pattern, header in GLOBAL_INCLUDE_RULES:
+        if re.search(pattern, text):
+            headers.add(header)
+    for old, new in GLOBAL_RENAMES.items():
+        n = text.count(old)
+        if n:
+            text = text.replace(old, new)
+            local["global_rename"] += n
+    for pattern, repl in GLOBAL_REGEX_RENAMES:
+        text, n = re.subn(pattern, repl, text)
+        local["global_regex"] += n
+    if headers:
+        text, n = ensure_includes(text, sorted(headers))
+        local["include"] += n
+    text, n = rewrite_headers(text)
+    local["header_rewrite"] += n
+    text, n = fix_assign_str(text)
+    local["assign_str"] += n
+    text, n = fix_drm_unlocked(text)
+    local["drm_unlocked"] += n
+    text, n = fix_pm_runtime(text)
+    local["pm_runtime"] += n
+    text, n = fix_remove_callbacks(text)
+    local["remove_void"] += n
+    text, n = fix_semantics(text, rel)
+    local["semantic"] += n
+    for old, new in TOKEN_RENAMES.get(rel, {}).items():
+        n = text.count(old)
+        if n:
+            text = text.replace(old, new)
+            local["token_rename"] += n
+    after = text.encode("utf-8", errors="surrogateescape")
+    if after != before:
+        if not dry_run:
+            path.write_bytes(after)
+            stat = path.stat()
+            sig = [stat.st_mtime_ns, stat.st_size]
+        return "written", rel, sig, local, {k: v for k, v in local.items() if v}
+    return "noop", rel, sig, local, None
+
+
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--root", default=os.environ.get("KERNEL_ROOT", ""),
@@ -409,6 +480,8 @@ def main() -> int:
     ap.add_argument("--dry-run", action="store_true")
     ap.add_argument("--no-cache", action="store_true",
                     help="ignore the mtime/size skip cache and read every file")
+    ap.add_argument("--jobs", type=int, default=4,
+                    help="parallel file workers (default: 4)")
     args = ap.parse_args()
     root = Path(args.root).expanduser()
     device = root / "kernel_device_modules-6.6"
@@ -454,64 +527,36 @@ def main() -> int:
             targets.add(path)
 
     ordered = sorted(targets)
+    always = set(includes_by_path) | {
+        resolve(device, rel) for rel in SEMANTIC_FIXES
+    } | {resolve(device, rel) for rel in TOKEN_RENAMES}
+    always.discard(None)
+    prefilter = build_prefilter()
     started = time.monotonic()
-    print(f"[fix] start: {len(ordered)} donor files, root={root}", flush=True)
+    print(f"[fix] start: {len(ordered)} donor files, {args.jobs} workers, "
+          f"root={root}", flush=True)
 
-    for index, path in enumerate(ordered, 1):
-        rel = path.relative_to(device).as_posix()
-        if index % 100 == 0 or index == len(ordered):
-            print(f"[fix] {index}/{len(ordered)} files, "
-                  f"{time.monotonic() - started:.1f}s, "
-                  f"{len(details)} changed, {skipped} cached", flush=True)
-        stat = path.stat()
-        signature = [stat.st_mtime_ns, stat.st_size]
-        if not args.no_cache and cache.get(rel) == signature:
-            skipped += 1
-            continue
-        before = path.read_bytes()
-        text = before.decode("utf-8", errors="surrogateescape")
-        local: Counter = Counter()
-        headers = set(includes_by_path.get(path, ()))
-        for pattern, header in GLOBAL_INCLUDE_RULES:
-            if re.search(pattern, text):
-                headers.add(header)
-        for old, new in GLOBAL_RENAMES.items():
-            n = text.count(old)
-            if n:
-                text = text.replace(old, new)
-                local["global_rename"] += n
-        for pattern, repl in GLOBAL_REGEX_RENAMES:
-            text, n = re.subn(pattern, repl, text)
-            local["global_regex"] += n
-        if headers:
-            text, n = ensure_includes(text, sorted(headers))
-            local["include"] += n
-        text, n = rewrite_headers(text)
-        local["header_rewrite"] += n
-        text, n = fix_assign_str(text)
-        local["assign_str"] += n
-        text, n = fix_drm_unlocked(text)
-        local["drm_unlocked"] += n
-        text, n = fix_pm_runtime(text)
-        local["pm_runtime"] += n
-        text, n = fix_remove_callbacks(text)
-        local["remove_void"] += n
-        text, n = fix_semantics(text, rel)
-        local["semantic"] += n
-        for old, new in TOKEN_RENAMES.get(rel, {}).items():
-            n = text.count(old)
-            if n:
-                text = text.replace(old, new)
-                local["token_rename"] += n
-        after = text.encode("utf-8", errors="surrogateescape")
-        if after != before:
-            stats.update(local)
-            details[rel] = {k: v for k, v in local.items() if v}
-            if not args.dry_run:
-                path.write_bytes(after)
-                stat = path.stat()
-                signature = [stat.st_mtime_ns, stat.st_size]
-        cache[rel] = signature
+    def tasks():
+        for path in ordered:
+            rel = path.relative_to(device).as_posix()
+            yield (path, rel, set(includes_by_path.get(path, ())),
+                   cache.get(rel), always.__contains__(path))
+
+    with concurrent.futures.ThreadPoolExecutor(max_workers=max(1, args.jobs)) as pool:
+        for index, result in enumerate(pool.map(lambda t: process_file(
+                *t, args.dry_run, prefilter), tasks()), 1):
+            status, rel, signature, local, detail = result
+            if status == "cached":
+                skipped += 1
+            else:
+                stats.update(local)
+                if detail:
+                    details[rel] = detail
+            cache[rel] = signature
+            if index % 100 == 0 or index == len(ordered):
+                print(f"[fix] {index}/{len(ordered)} files, "
+                      f"{time.monotonic() - started:.1f}s, "
+                      f"{len(details)} changed, {skipped} cached", flush=True)
 
     report = {
         "tool": "fix_ack612_donor.py",
