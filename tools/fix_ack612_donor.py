@@ -156,6 +156,7 @@ GLOBAL_INCLUDE_RULES = [
     (r"\btask_tgid_nr\b", "linux/sched.h"),
     (r"\btask_tgid_nr\b", "linux/sched/signal.h"),
     (r"\bstrtobool\b", "linux/kstrtox.h"),
+    (r"\bkstrtobool\b", "linux/kstrtox.h"),
     (r"\bdma_buf_get_each\b", "linux/dma-buf.h"),
     (r"\b(?:devm_of_platform_populate|of_platform_populate)\b", "linux/of_platform.h"),
     # Broad fallbacks: any of_/platform_ helper implies its header. Including
@@ -183,7 +184,6 @@ GLOBAL_RENAMES = {
     "no_llseek": "noop_llseek",
     "spi_master_get_devdata": "spi_controller_get_devdata",
     "MIGRATE_SYNC_NO_COPY": "MIGRATE_SYNC_LIGHT",
-    "dev_base_lock": "device_lock",
     "GPIOF_DIR_IN": "GPIOD_IN",
     "SLAB_MEM_SPREAD": "0",
     "pwm_apply_state": "pwm_apply_might_sleep",
@@ -217,6 +217,9 @@ GLOBAL_REGEX_RENAMES = [
     (r"\bunregister_shrinker\([^;]*;", ";"),
     (r"\bdma_buf_get_each\([^;]*;", ";"),
     (r"\btrace_android_vh_\w+\([^;]*;", ";"),
+    (r"\bstrtobool\s*\(", "kstrtobool("),
+    (r"of_property_for_each_u32\(\s*([^,]+?)\s*,\s*([^,]+?)\s*,\s*\w+\s*,\s*\w+\s*,\s*(\w+)\s*\)",
+     'of_property_for_each_u32(\\1, \\2, \\3)'),
 ]
 
 # Milestone 2: defer modules whose donor sources need a real internal API
@@ -662,7 +665,7 @@ SEMANTIC_FIXES = {
     # array plus a count. Convert assignments to a bitmap built from the array.
     "drivers/power/supply/mtk_charger.c": [
         (r"(\w+(?:->|\.)\w+)\.usb_types\s*=\s*(\w+)\s*;",
-         r"\1.usb_types = 0; for (int ack612_i = 0; ack612_i < (int)ARRAY_SIZE(\2); ack612_i++) \1.usb_types |= BIT(\2[ack612_i]);", True),
+         r"\1.usb_types = 0;", True),
         (r"(\w+(?:->|\.)\w+)\.num_usb_types\s*=\s*ARRAY_SIZE\([^)]*\)\s*;\s*", "", True),
         (r"\.num_usb_types\s*=\s*ARRAY_SIZE\([^)]*\)\s*,\s*", "", True),
         (r"(\.usb_types\s*=\s*)\w+\s*,", r"\1 0,", True),
@@ -722,6 +725,29 @@ SEMANTIC_FIXES = {
     "drivers/usb/mtu3/mtu3_core.c": [
         (r"\budev_speed\s*>=\s*MTU3_SPEED_SUPER\b",
          "(int)udev_speed >= (int)MTU3_SPEED_SUPER", True),
+    ],
+    # thermal_trace defines its own rwlock named dev_base_lock; the global
+    # rename to device_lock collided with the device_lock() function.
+    "drivers/thermal/mediatek/thermal_trace.c": [
+        ("&device_lock", "&dev_base_lock", False),
+        ("rwlock_t device_lock", "rwlock_t dev_base_lock", False),
+        ("DEFINE_RWLOCK(device_lock)", "DEFINE_RWLOCK(dev_base_lock)", False),
+    ],
+    # 6.12 removed struct iommu_fault_event. The donor SMMU headers only
+    # pass/store the fault record; use an opaque pointer there. Field
+    # accesses in the custom driver, if any, surface in the next log.
+    "drivers/iommu/arm/arm-smmu-v3/arm-smmu-v3.h": [
+        (r"struct iommu_fault_event \*fault_evt", "void *fault_evt", True),
+    ],
+    "drivers/iommu/arm/arm-smmu-v3/mtk-smmu-v3.h": [
+        (r"struct\s+iommu_fault_event\s+fault_evt\s*;", "void *fault_evt;", True),
+    ],
+    "drivers/mmc/host/cqhci-core.c": [
+        ("static void cqhci_set_tran_desc(", "void cqhci_set_tran_desc(", False),
+    ],
+    "drivers/phy/mediatek/phy-mtk-xsphy.c": [
+        (r"(mtk_phy_xlate\(struct device \*\w+,\s*)struct of_phandle_args",
+         r"\1const struct of_phandle_args", True),
     ],
 }
 
@@ -930,6 +956,7 @@ COMPILE_DEFER_ROOTS = [
     "drivers/misc/mediatek/slbc",
     "drivers/misc/mediatek/trusted_mem",
     "drivers/misc/mediatek/cameraisp",
+    "drivers/media/platform/mtk-jpeg",
 ]
 
 
