@@ -109,6 +109,11 @@ HEADER_REWRITES = {
     "#include <swpm_dbg_fs_common.h>": '#include "swpm_dbg_fs_common.h"',
     "#include <slbc_ipi.h>": '#include "slbc_ipi.h"',
     "#include <slbc_trace.h>": '#include "slbc_trace.h"',
+    "#include <perf_tracker_internal.h>": '#include "perf_tracker_internal.h"',
+    "#include <perf_tracker_trace.h>": '#include "perf_tracker_trace.h"',
+    "#include <task_turbo.h>": '#include "task_turbo.h"',
+    "#include <task_turbo_v.h>": '#include "task_turbo_v.h"',
+    "#include <trace_task_turbo.h>": '#include "trace_task_turbo.h"',
 }
 
 # Token renames, scoped to the files that produced the diagnostic.
@@ -900,6 +905,22 @@ SEMANTIC_FIXES = {
         ("#define TRACE_INCLUDE_PATH .",
          "#define TRACE_INCLUDE_PATH kernel_device_modules-6.6/drivers/misc/mediatek/usb/usb_xhci", False),
     ],
+    "drivers/misc/mediatek/pbm/mtk_peak_power_budget_trace.h": [
+        ("#define TRACE_INCLUDE_PATH ../../drivers/misc/mediatek/pbm",
+         "#define TRACE_INCLUDE_PATH kernel_device_modules-6.6/drivers/misc/mediatek/pbm", False),
+    ],
+    "drivers/misc/mediatek/perf_common/perf_tracker_trace.h": [
+        ("#define TRACE_INCLUDE_PATH .",
+         "#define TRACE_INCLUDE_PATH kernel_device_modules-6.6/drivers/misc/mediatek/perf_common", False),
+    ],
+    "drivers/misc/mediatek/task_turbo/trace_task_turbo.h": [
+        ("#define TRACE_INCLUDE_PATH .",
+         "#define TRACE_INCLUDE_PATH kernel_device_modules-6.6/drivers/misc/mediatek/task_turbo", False),
+    ],
+    "drivers/misc/mediatek/cpufreq_lite/pf_ctrl_trace.h": [
+        ("#define TRACE_INCLUDE_PATH .",
+         "#define TRACE_INCLUDE_PATH kernel_device_modules-6.6/drivers/misc/mediatek/cpufreq_lite", False),
+    ],
     # 6.12 removed struct iommu_fault_event. The donor SMMU headers only
     # pass/store the fault record; use an opaque pointer there. Field
     # accesses in the custom driver, if any, surface in the next log.
@@ -963,7 +984,7 @@ def build_prefilter() -> re.Pattern[bytes]:
                 b"tee_drv.h", b"slbc.h", b"slbc_ops.h", b"mtk_qos_ipi.h",
                 b"mtk_qos_share.h", b"drm/mediatek_drm.h", b"mtk_slbc_sram.h",
                 b"slbc_ipi.h", b"slbc_trace.h", b"tz->", b"tzd->", b"tzdev->",
-                b"const int ", b"extern const char *const",
+                b"const ", b"extern const char *const",
                 b"const char *const", b"dma_set_max_seg_size"]
     # Literal tokens must be regex-escaped: unescaped "*" in
     # "const char *const" turned into a quantifier and skipped headers
@@ -974,6 +995,8 @@ def build_prefilter() -> re.Pattern[bytes]:
         tokens.append(pattern.encode("ascii"))
     for old in GLOBAL_RENAMES:
         tokens.append(re.escape(old).encode("ascii"))
+    for old in HEADER_REWRITES:
+        tokens.append(re.escape(old.encode("ascii")))
     return re.compile(b"|".join(tokens))
 
 
