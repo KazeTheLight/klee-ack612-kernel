@@ -958,13 +958,18 @@ def fix_semantics(text: str, rel: str) -> tuple[str, int]:
 
 def build_prefilter() -> re.Pattern[bytes]:
     """Cheap byte-level gate: skip files that cannot contain any transform."""
-    tokens = [b"__assign_str", b"DRM_UNLOCKED", b"pm_runtime_get_if_active",
-              b".remove", b".exit", b"strlcpy", b"asm/unaligned.h",
-              b"tee_drv.h", b"slbc.h", b"slbc_ops.h", b"mtk_qos_ipi.h",
-              b"mtk_qos_share.h", b"drm/mediatek_drm.h", b"mtk_slbc_sram.h",
-              b"slbc_ipi.h", b"slbc_trace.h", b"tz->", b"tzd->", b"tzdev->",
-              b"const int ", b"extern const char *const",
-              b"dma_set_max_seg_size"]
+    literals = [b"__assign_str", b"DRM_UNLOCKED", b"pm_runtime_get_if_active",
+                b".remove", b".exit", b"strlcpy", b"asm/unaligned.h",
+                b"tee_drv.h", b"slbc.h", b"slbc_ops.h", b"mtk_qos_ipi.h",
+                b"mtk_qos_share.h", b"drm/mediatek_drm.h", b"mtk_slbc_sram.h",
+                b"slbc_ipi.h", b"slbc_trace.h", b"tz->", b"tzd->", b"tzdev->",
+                b"const int ", b"extern const char *const",
+                b"const char *const", b"dma_set_max_seg_size"]
+    # Literal tokens must be regex-escaped: unescaped "*" in
+    # "const char *const" turned into a quantifier and skipped headers
+    # whose only transform was the const-stripping regex, leaving a
+    # conflicting declaration vs definition.
+    tokens = [re.escape(lit) for lit in literals]
     for pattern, _ in GLOBAL_INCLUDE_RULES:
         tokens.append(pattern.encode("ascii"))
     for old in GLOBAL_RENAMES:
