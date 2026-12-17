@@ -292,6 +292,8 @@ VENDOR_RAMDISK_ALLOW = {
     "mtk-scpsys-bringup.ko",
     "clk-bringup.ko",
     "clk-chk-mt6899.ko",
+    "nt38771_touch_klee.ko",
+    "xiaomi_touch_klee.ko",
     "pd-chk-mt6899.ko",
     "mtk-pmic-wrap.ko",
     "mtk-spmi-pmic.ko",
