@@ -109,6 +109,7 @@ HEADER_REWRITES = {
     "#include <swpm_dbg_fs_common.h>": '#include "swpm_dbg_fs_common.h"',
     "#include <slbc_ipi.h>": '#include "slbc_ipi.h"',
     "#include <slbc_trace.h>": '#include "slbc_trace.h"',
+    "#include <perf_tracker.h>": '#include "perf_tracker.h"',
     "#include <perf_tracker_internal.h>": '#include "perf_tracker_internal.h"',
     "#include <perf_tracker_trace.h>": '#include "perf_tracker_trace.h"',
     "#include <task_turbo.h>": '#include "task_turbo.h"',
@@ -920,6 +921,10 @@ SEMANTIC_FIXES = {
     "drivers/misc/mediatek/cpufreq_lite/pf_ctrl_trace.h": [
         ("#define TRACE_INCLUDE_PATH .",
          "#define TRACE_INCLUDE_PATH kernel_device_modules-6.6/drivers/misc/mediatek/cpufreq_lite", False),
+    ],
+    "drivers/misc/mediatek/mtk-interconnect/trace.h": [
+        ("#define TRACE_INCLUDE_PATH .",
+         "#define TRACE_INCLUDE_PATH kernel_device_modules-6.6/drivers/misc/mediatek/mtk-interconnect", False),
     ],
     # 6.12 removed struct iommu_fault_event. The donor SMMU headers only
     # pass/store the fault record; use an opaque pointer there. Field
